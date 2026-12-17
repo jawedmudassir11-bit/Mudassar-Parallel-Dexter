@@ -268,6 +268,12 @@
         color: var(--muted);
       }
 
+      .hero-meta a {
+        color: var(--sky);
+        text-decoration: underline;
+        text-underline-offset: 3px;
+      }
+
       /* Hero Bento Showcase */
       .showcase-wrap {
         position: relative;
@@ -315,12 +321,6 @@
         font-size: 12px;
         font-weight: 700;
         color: #ffffff;
-      }
-
-      .card-label-left {
-        display: flex;
-        align-items: center;
-        gap: 8px;
       }
 
       .card-sub {
@@ -723,15 +723,6 @@
         height: 2px;
       }
 
-      .card-icon {
-        width: 40px;
-        height: 40px;
-        border-radius: 12px;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-      }
-
       .card-foot {
         margin-top: 22px;
         padding-top: 14px;
@@ -801,23 +792,51 @@
         border-top: none;
       }
 
-      .cell-inline {
-        display: inline-flex;
-        align-items: center;
-        gap: 8px;
-      }
-
+      /* Code Box + Copy Button */
       .code-box {
         margin-top: 18px;
         border-radius: 12px;
         border: 1px solid var(--border);
         background: #050811;
-        padding: 12px 14px;
+        padding: 10px 12px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+
+      .code-box code {
         font-family: var(--mono);
         font-size: 12px;
         color: #7dd3fc;
         overflow-x: auto;
         white-space: nowrap;
+      }
+
+      .copy-btn {
+        flex-shrink: 0;
+        border: 1px solid var(--border-strong);
+        background: rgba(255, 255, 255, 0.06);
+        color: #e2e8f0;
+        font-family: var(--mono);
+        font-size: 11px;
+        font-weight: 600;
+        padding: 5px 10px;
+        border-radius: 8px;
+        cursor: pointer;
+        transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+      }
+
+      .copy-btn:hover {
+        background: var(--blue);
+        border-color: var(--blue);
+        color: #ffffff;
+      }
+
+      .copy-btn.copied {
+        background: rgba(52, 211, 153, 0.18);
+        border-color: var(--emerald);
+        color: var(--emerald);
       }
 
       /* Creator Card */
@@ -1041,10 +1060,7 @@
           <a href="#creator">Creator</a>
         </nav>
 
-        <a
-          href="https://github.com/jawedmudassir11-bit/Mudassar-Parallel-Dexter/releases/download/v1.0.0/HyperDesk-arm64.dmg"
-          class="btn-nav"
-        >
+        <a href="#top" class="btn-nav">
           Download Free
         </a>
       </div>
@@ -1069,7 +1085,7 @@
                 href="https://github.com/jawedmudassir11-bit/Mudassar-Parallel-Dexter/releases/download/v1.0.0/HyperDesk-arm64.dmg"
                 class="btn-primary"
               >
-                Download for Apple Silicon (M1–M6)
+                Download for Apple Silicon
               </a>
               <a
                 href="https://github.com/jawedmudassir11-bit/Mudassar-Parallel-Dexter/releases/download/v1.0.0/HyperDesk-x64.dmg"
@@ -1079,7 +1095,10 @@
               </a>
             </div>
 
-            <p class="hero-meta">100% Free Forever · Verified macOS DMG</p>
+            <p class="hero-meta">
+              100% Free Forever · Verified macOS DMG ·
+              <a href="https://github.com/jawedmudassir11-bit/Mudassar-Parallel-Dexter/releases" target="_blank" rel="noopener">All Releases on GitHub</a>
+            </p>
           </div>
 
           <!-- 3-Column Bento Visual -->
@@ -1257,9 +1276,9 @@
                     </div>
                     <div class="arch-tile">
                       <div class="arch-badge" style="background:linear-gradient(135deg,rgba(99,102,241,0.25),rgba(244,63,94,0.25));font-family:var(--mono);font-size:11px;font-weight:800;color:#c7d2fe;">
-                        M1–M6
+                        ARM
                       </div>
-                      <span class="mono" style="margin-top:10px;font-size:11px;font-weight:700;">arm64</span>
+                      <span class="mono" style="margin-top:10px;font-size:11px;font-weight:700;">Apple Silicon</span>
                     </div>
                   </div>
                 </div>
@@ -1300,7 +1319,7 @@
               </div>
               <h3 style="margin-top:16px;font-size:18px;font-weight:800;">Native Apple Hypervisor Framework</h3>
               <p class="card-sub" style="font-size:14px;">
-                Hardware-accelerated execution on Apple Silicon (M1–M6) and Intel Macs with Hyper-V enlightenments that eliminate background polling and keep idle CPU near zero.
+                Hardware-accelerated execution on Apple Silicon and Intel Macs with Hyper-V enlightenments that eliminate background polling and keep idle CPU near zero.
               </p>
               <div class="card-foot">
                 <span style="color:var(--dim);">Idle Host CPU</span>
@@ -1447,7 +1466,7 @@
           <div class="grid-2">
             <div class="card">
               <div class="card-top-bar">
-                <span style="font-size:16px;">Apple Silicon (M1–M6)</span>
+                <span style="font-size:16px;">Apple Silicon</span>
                 <span class="mono" style="color:var(--emerald);">Apple HVF (ARM64)</span>
               </div>
               <div style="margin-top:20px;display:flex;flex-direction:column;gap:12px;">
@@ -1554,7 +1573,7 @@
             <p class="eyebrow">04 · Quick Setup Guide</p>
             <h2 class="section-title">From download to Windows 11 in 3 steps.</h2>
             <p class="section-desc">
-              Simple setup for both Apple Silicon (M1–M6) and Intel Macs.
+              Simple setup for both Apple Silicon and Intel Macs.
             </p>
           </div>
 
@@ -1566,7 +1585,10 @@
               <p class="card-sub" style="font-size:14px;">
                 Move <strong style="color:#fff;">HyperDesk.app</strong> into Applications, then run this one-line Terminal command once for ad-hoc signed builds:
               </p>
-              <div class="code-box">xattr -cr "/Applications/HyperDesk.app"</div>
+              <div class="code-box">
+                <code>xattr -cr "/Applications/HyperDesk.app"</code>
+                <button type="button" class="copy-btn" onclick="copyCmd(this)">Copy</button>
+              </div>
             </article>
 
             <article class="card">
@@ -1734,7 +1756,7 @@
             <article class="card">
               <h3 style="font-size:16px;font-weight:700;">Which download should I pick: Apple Silicon or Intel?</h3>
               <p class="card-sub" style="font-size:14px;">
-                Open the Apple menu in the top-left corner of your screen and choose About This Mac. If your chip lists M1, M2, M3, M4, M5, or M6, download Apple Silicon (arm64). If it lists Intel, download Intel Mac (x64).
+                Open the Apple menu in the top-left corner of your screen and choose About This Mac. If your chip lists Apple Silicon (M-series), download Apple Silicon (arm64). If it lists Intel, download Intel Mac (x64).
               </p>
             </article>
 
@@ -1743,7 +1765,10 @@
               <p class="card-sub" style="font-size:14px;">
                 Apple charges $99/year for a notarized Developer ID certificate. Because HyperDesk is completely free for everyone, it uses ad-hoc signing. Running this Terminal command clears the quarantine flag once:
               </p>
-              <div class="code-box">xattr -cr "/Applications/HyperDesk.app"</div>
+              <div class="code-box">
+                <code>xattr -cr "/Applications/HyperDesk.app"</code>
+                <button type="button" class="copy-btn" onclick="copyCmd(this)">Copy</button>
+              </div>
             </article>
 
             <article class="card">
@@ -1806,8 +1831,23 @@
           <a href="#setup">Setup</a>
           <a href="#creator">Creator</a>
           <a href="#faq">FAQ</a>
+          <a href="https://github.com/jawedmudassir11-bit/Mudassar-Parallel-Dexter" target="_blank" rel="noopener">GitHub</a>
         </nav>
       </div>
     </footer>
+
+    <script>
+      function copyCmd(btn) {
+        const text = btn.previousElementSibling.textContent.trim();
+        navigator.clipboard.writeText(text).then(() => {
+          btn.textContent = "Copied";
+          btn.classList.add("copied");
+          setTimeout(() => {
+            btn.textContent = "Copy";
+            btn.classList.remove("copied");
+          }, 1600);
+        });
+      }
+    </script>
   </body>
 </html>
