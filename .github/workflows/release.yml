@@ -35,6 +35,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.24'
+          cache: false
 
       - name: Install QEMU & swtpm (for test suite)
         env:
@@ -68,14 +69,20 @@ jobs:
 
       - name: Build HyperDesk-x64.dmg and HyperDesk-arm64.dmg (ad-hoc signed)
         env:
-          CSC_LINK: ${{ secrets.CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          OPT_CSC_LINK: ${{ secrets.CSC_LINK }}
+          OPT_CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          OPT_APPLE_ID: ${{ secrets.APPLE_ID }}
+          OPT_APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          OPT_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           rm -rf dist
-          npx electron-builder --mac dmg --x64 --arm64
+          unset CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
+          if [ -n "$OPT_CSC_LINK" ]; then export CSC_LINK="$OPT_CSC_LINK"; fi
+          if [ -n "$OPT_CSC_KEY_PASSWORD" ]; then export CSC_KEY_PASSWORD="$OPT_CSC_KEY_PASSWORD"; fi
+          if [ -n "$OPT_APPLE_ID" ]; then export APPLE_ID="$OPT_APPLE_ID"; fi
+          if [ -n "$OPT_APPLE_APP_SPECIFIC_PASSWORD" ]; then export APPLE_APP_SPECIFIC_PASSWORD="$OPT_APPLE_APP_SPECIFIC_PASSWORD"; fi
+          if [ -n "$OPT_APPLE_TEAM_ID" ]; then export APPLE_TEAM_ID="$OPT_APPLE_TEAM_ID"; fi
+          npx electron-builder --mac dmg --x64 --arm64 --publish never
 
       - name: Verify DMG checksums and code signatures
         run: |
