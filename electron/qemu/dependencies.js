@@ -63,15 +63,16 @@ function findFirstExisting(pathsList) {
 
 function findEdk2FirmwarePaths() {
   const dirs = [...EDK2_SHARE_DIRS];
-  try {
-    const cellar = '/opt/homebrew/Cellar/qemu';
-    if (fs.existsSync(cellar)) {
-      for (const ver of fs.readdirSync(cellar)) {
-        dirs.unshift(path.join(cellar, ver, 'share', 'qemu'));
+  for (const cellar of ['/opt/homebrew/Cellar/qemu', '/usr/local/Cellar/qemu']) {
+    try {
+      if (fs.existsSync(cellar)) {
+        for (const ver of fs.readdirSync(cellar)) {
+          dirs.unshift(path.join(cellar, ver, 'share', 'qemu'));
+        }
       }
+    } catch {
+      // ignore
     }
-  } catch {
-    // ignore
   }
 
   const pick = (filenames) =>

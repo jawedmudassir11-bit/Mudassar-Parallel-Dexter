@@ -10,13 +10,17 @@ on:
         description: 'GitHub Release tag (default: v1.0.0)'
         required: true
         default: 'v1.0.0'
+      runner:
+        description: 'GitHub-hosted macOS runner label'
+        required: true
+        default: 'macos-15-intel'
 
 permissions:
   contents: write
 
 jobs:
   build-and-release:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -33,7 +37,14 @@ jobs:
           go-version: '1.24'
 
       - name: Install QEMU & swtpm (for test suite)
-        run: brew install qemu swtpm
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '0'
+        run: |
+          df -h .
+          brew install qemu swtpm
+          brew cleanup --prune=all -s || true
+          df -h .
 
       - name: Download VirtIO Windows drivers ISO
         run: |
