@@ -13,14 +13,14 @@ on:
       runner:
         description: 'GitHub-hosted macOS runner label'
         required: true
-        default: 'macos-15-intel'
+        default: 'macos-latest'
 
 permissions:
   contents: write
 
 jobs:
   build-and-release:
-    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
