@@ -3,882 +3,1026 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>HyperDesk — Run Windows on macOS for Free</title>
-  <meta name="description" content="HyperDesk — 100% free, open-source macOS virtualization app powered by QEMU and Apple Hypervisor Framework." />
+  <title>HyperDesk — Run Windows Side-by-Side on Your Mac. Free Forever.</title>
+  <meta name="description" content="Free, open-source macOS virtualization powered by QEMU and Apple Hypervisor Framework (HVF). Run Windows 11 at native speed on Apple Silicon and Intel Macs." />
+  <link rel="icon" type="image/png" href="logo.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <style>
     :root {
-      --bg: #070b14;
-      --bg-card: rgba(17, 24, 39, 0.65);
-      --bg-card-hover: rgba(24, 34, 54, 0.85);
-      --border: rgba(255, 255, 255, 0.09);
-      --border-strong: rgba(255, 255, 255, 0.16);
+      --bg: #07090d;
+      --surface: #0d1017;
+      --surface-2: #121722;
+      --border: rgba(255, 255, 255, 0.11);
+      --border-strong: rgba(255, 255, 255, 0.28);
       --text: #f8fafc;
-      --text-muted: #94a3b8;
-      --blue: #0ea5e9;
-      --blue-bright: #38bdf8;
-      --blue-btn: #0284c7;
-      --blue-glow: rgba(14, 165, 233, 0.42);
+      --muted: #94a3b8;
+      --blue: #1d7afc;
+      --blue-hover: #358aff;
+      --red: #ef3b3a;
       --green: #22c55e;
-      --purple: #a855f7;
-      --amber: #f59e0b;
-      --red: #ef4444;
+      --gold: #f5b942;
+      --grid-line: rgba(255, 255, 255, 0.045);
     }
 
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    html { scroll-behavior: smooth; }
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
     body {
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
-      background:
-        radial-gradient(circle at 20% 0%, rgba(14, 165, 233, 0.16), transparent 42%),
-        radial-gradient(circle at 85% 18%, rgba(124, 58, 237, 0.14), transparent 40%),
-        var(--bg);
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background-color: var(--bg);
       color: var(--text);
-      line-height: 1.6;
-      -webkit-font-smoothing: antialiased;
+      line-height: 1.55;
+      overflow-x: hidden;
+      background-image:
+        linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+      background-size: 38px 38px;
     }
 
-    a { color: inherit; text-decoration: none; }
-    .container { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+    a {
+      color: inherit;
+      text-decoration: none;
+    }
 
-    /* Navbar */
-    header {
+    .container {
+      max-width: 1220px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* ===== NAVBAR ===== */
+    .nav-wrap {
       position: sticky;
-      top: 0;
-      z-index: 50;
-      backdrop-filter: blur(18px);
-      -webkit-backdrop-filter: blur(18px);
-      background: rgba(7, 11, 20, 0.78);
-      border-bottom: 1px solid var(--border);
+      top: 16px;
+      z-index: 100;
+      padding: 0 24px;
+      margin-top: 16px;
     }
-    .nav-inner {
+
+    .navbar {
+      max-width: 1220px;
+      margin: 0 auto;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      height: 72px;
       gap: 20px;
+      padding: 12px 20px;
+      background: rgba(11, 14, 20, 0.86);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
     }
+
     .brand {
       display: flex;
       align-items: center;
       gap: 12px;
     }
-    .brand-logo {
+
+    .brand-logo-box {
       width: 40px;
       height: 40px;
-      border-radius: 10px;
+      border-radius: 22%;
+      overflow: hidden;
       flex-shrink: 0;
-      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+      position: relative;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.14);
+      background: #fff;
     }
-    .brand-title { font-weight: 700; font-size: 1.08rem; letter-spacing: -0.01em; line-height: 1.2; }
-    .brand-sub { font-size: 0.78rem; color: var(--text-muted); }
 
-    nav { display: flex; align-items: center; gap: 28px; }
-    nav a { font-size: 0.92rem; color: #cbd5e1; transition: color 0.2s; }
-    nav a:hover { color: #fff; }
+    .brand-logo-box img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transform: scale(1.16); /* Cleanly crops black padding around squircle */
+      display: block;
+    }
 
-    .btn-primary {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 10px;
-      background: linear-gradient(180deg, #1ea7ff 0%, #0077e6 100%);
-      color: #fff;
+    .brand-logo-box svg {
+      width: 100%;
+      height: 100%;
+      display: none;
+    }
+
+    .brand-logo-box.fallback img {
+      display: none;
+    }
+
+    .brand-logo-box.fallback svg {
+      display: block;
+    }
+
+    .brand-text {
+      display: flex;
+      flex-direction: column;
+      line-height: 1.1;
+    }
+
+    .brand-name {
+      font-size: 16px;
+      font-weight: 900;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+
+    .brand-sub {
+      font-size: 10px;
       font-weight: 600;
-      border-radius: 999px;
-      padding: 10px 22px;
-      font-size: 0.92rem;
-      box-shadow: 0 0 24px var(--blue-glow);
-      transition: transform 0.15s ease, box-shadow 0.2s ease;
-      border: 1px solid rgba(255, 255, 255, 0.18);
-      cursor: pointer;
-    }
-    .btn-primary:hover {
-      transform: translateY(-1px);
-      box-shadow: 0 0 32px rgba(14, 165, 233, 0.6);
+      letter-spacing: 0.12em;
+      color: var(--muted);
+      text-transform: uppercase;
+      margin-top: 2px;
     }
 
-    .btn-secondary {
-      display: inline-flex;
+    .nav-links {
+      display: flex;
       align-items: center;
-      justify-content: center;
-      gap: 10px;
-      background: rgba(255, 255, 255, 0.06);
-      color: #f1f5f9;
-      font-weight: 600;
-      border-radius: 14px;
-      padding: 15px 26px;
-      font-size: 0.98rem;
-      border: 1px solid var(--border-strong);
-      transition: background 0.2s, border-color 0.2s;
-    }
-    .btn-secondary:hover {
-      background: rgba(255, 255, 255, 0.11);
-      border-color: rgba(255, 255, 255, 0.28);
+      gap: 26px;
+      list-style: none;
     }
 
-    /* Hero */
+    .nav-links a {
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #cbd5e1;
+      transition: color 0.15s ease;
+    }
+
+    .nav-links a:hover {
+      color: #ffffff;
+    }
+
+    .nav-cta {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.07em;
+      text-transform: uppercase;
+      padding: 10px 18px;
+      border: 1px solid rgba(255, 255, 255, 0.55);
+      border-radius: 4px;
+      background: rgba(255, 255, 255, 0.03);
+      transition: all 0.15s ease;
+      white-space: nowrap;
+    }
+
+    .nav-cta:hover {
+      background: #ffffff;
+      color: #07090d;
+      border-color: #ffffff;
+    }
+
+    /* ===== HERO ===== */
     .hero {
-      text-align: center;
-      padding: 76px 0 48px;
+      padding: 64px 0 48px;
     }
-    .pill-badge {
+
+    .hero-grid {
+      display: grid;
+      grid-template-columns: 1.05fr 1fr;
+      gap: 44px;
+      align-items: center;
+    }
+
+    .badge {
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      padding: 7px 18px;
+      padding: 6px 14px;
+      border: 1px solid var(--border);
       border-radius: 999px;
-      background: rgba(255, 255, 255, 0.05);
-      border: 1px solid var(--border-strong);
-      font-size: 0.85rem;
+      background: rgba(18, 23, 34, 0.85);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
       color: #cbd5e1;
-      margin-bottom: 28px;
+      margin-bottom: 22px;
     }
-    .dot-green {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: var(--green);
-      box-shadow: 0 0 10px var(--green);
+
+    .badge-star {
+      color: var(--gold);
     }
+
     .hero h1 {
-      font-size: clamp(2.4rem, 5.4vw, 4.1rem);
-      font-weight: 800;
+      font-size: clamp(38px, 5vw, 62px);
+      font-weight: 900;
+      line-height: 1.03;
       letter-spacing: -0.03em;
-      line-height: 1.1;
-      max-width: 900px;
-      margin: 0 auto 22px;
+      text-transform: uppercase;
+      margin-bottom: 22px;
     }
-    .hero h1 span {
-      display: block;
-      background: linear-gradient(90deg, #38bdf8, #60a5fa, #818cf8);
-      -webkit-background-clip: text;
-      -webkit-text-fill-color: transparent;
+
+    .hero-desc {
+      font-size: 17px;
+      color: var(--muted);
+      max-width: 520px;
+      margin-bottom: 30px;
     }
-    .hero-quote {
-      max-width: 680px;
-      margin: 0 auto 36px;
-      font-size: 1.12rem;
-      color: var(--text-muted);
-    }
+
     .hero-actions {
       display: flex;
       flex-wrap: wrap;
-      justify-content: center;
-      gap: 16px;
-      margin-bottom: 24px;
+      gap: 12px;
+      margin-bottom: 16px;
     }
-    .hero-actions .btn-primary {
-      border-radius: 14px;
-      padding: 15px 28px;
-      font-size: 0.98rem;
-    }
-    .hero-sublink {
-      font-size: 0.92rem;
-      color: var(--text-muted);
-      transition: color 0.2s;
-    }
-    .hero-sublink:hover { color: #fff; }
 
-    /* Mode Switcher & Live Preview */
-    .modes-section { padding: 24px 0 88px; }
-    .mode-tabs {
+    .btn {
       display: inline-flex;
-      background: rgba(255, 255, 255, 0.04);
-      border: 1px solid var(--border-strong);
-      border-radius: 999px;
-      padding: 6px;
-      gap: 6px;
-      margin: 0 auto 28px;
-    }
-    .mode-tabs-wrap { text-align: center; }
-    .mode-tab {
-      background: transparent;
-      border: none;
-      color: #cbd5e1;
-      font-size: 0.92rem;
-      font-weight: 600;
-      padding: 10px 20px;
-      border-radius: 999px;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 14px 22px;
+      font-size: 12px;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      border-radius: 4px;
       cursor: pointer;
-      transition: all 0.2s;
-    }
-    .mode-tab:hover { color: #fff; }
-    .mode-tab.active {
-      background: linear-gradient(180deg, #1ea7ff 0%, #0077e6 100%);
-      color: #fff;
-      box-shadow: 0 0 18px var(--blue-glow);
+      transition: all 0.15s ease;
     }
 
-    .mac-frame {
-      border-radius: 20px;
-      border: 1px solid var(--border-strong);
-      background: linear-gradient(135deg, #0f172a 0%, #1e1b4b 55%, #312e81 100%);
-      overflow: hidden;
-      box-shadow: 0 30px 80px rgba(0, 0, 0, 0.6);
+    .btn-primary {
+      background: var(--blue);
+      color: #ffffff;
+      border: 1px solid var(--blue);
+      box-shadow: 0 8px 28px rgba(29, 122, 252, 0.35);
     }
+
+    .btn-primary:hover {
+      background: var(--blue-hover);
+      transform: translateY(-1px);
+    }
+
+    .btn-secondary {
+      background: rgba(15, 19, 28, 0.9);
+      color: #ffffff;
+      border: 1px solid var(--border-strong);
+    }
+
+    .btn-secondary:hover {
+      border-color: #ffffff;
+      background: rgba(255, 255, 255, 0.07);
+      transform: translateY(-1px);
+    }
+
+    .hero-meta {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 12px;
+      color: #64748b;
+    }
+
+    /* ===== HERO 3D MACBOOK SHOWCASE ===== */
+    .hero-visual {
+      position: relative;
+      padding: 28px 10px 44px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .macbook-stage {
+      position: relative;
+      width: 100%;
+      max-width: 520px;
+      perspective: 1200px;
+    }
+
+    .macbook-lid {
+      background: linear-gradient(135deg, #2b3240 0%, #10141c 100%);
+      border: 2px solid rgba(255, 255, 255, 0.22);
+      border-radius: 16px 16px 6px 6px;
+      padding: 10px;
+      transform: rotateY(-12deg) rotateX(6deg);
+      box-shadow: 0 30px 70px rgba(0, 0, 0, 0.75), 0 0 60px rgba(29, 122, 252, 0.14);
+      position: relative;
+    }
+
+    .macbook-screen {
+      aspect-ratio: 16 / 10;
+      border-radius: 8px;
+      background:
+        radial-gradient(circle at 25% 25%, rgba(29, 122, 252, 0.55), transparent 55%),
+        radial-gradient(circle at 80% 75%, rgba(239, 59, 58, 0.4), transparent 55%),
+        linear-gradient(135deg, #0c1933 0%, #162447 50%, #1b1128 100%);
+      position: relative;
+      overflow: hidden;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+
     .mac-menubar {
+      height: 20px;
+      background: rgba(10, 12, 18, 0.72);
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 8px 16px;
-      background: rgba(15, 23, 42, 0.85);
-      border-bottom: 1px solid var(--border);
-      font-size: 0.8rem;
+      padding: 0 10px;
+      font-size: 9px;
+      font-weight: 600;
+      color: rgba(255, 255, 255, 0.85);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .win-floating {
+      position: absolute;
+      border-radius: 8px;
+      background: rgba(18, 22, 32, 0.92);
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      box-shadow: 0 18px 36px rgba(0, 0, 0, 0.55);
+      overflow: hidden;
+    }
+
+    .win-left {
+      top: 34px;
+      left: 16px;
+      width: 56%;
+      height: 62%;
+      background: rgba(244, 247, 252, 0.96);
+      color: #0f172a;
+    }
+
+    .win-titlebar {
+      height: 22px;
+      padding: 0 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: rgba(226, 232, 240, 0.9);
+      font-size: 9px;
+      font-weight: 700;
+    }
+
+    .dots {
+      display: flex;
+      gap: 4px;
+    }
+
+    .dots span {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+    }
+
+    .win-body {
+      padding: 10px;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+    }
+
+    .win-tile {
+      height: 36px;
+      border-radius: 5px;
+      background: #e2e8f0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 8px;
+      font-weight: 700;
+      color: #334155;
+    }
+
+    .win-right {
+      top: 52px;
+      right: 16px;
+      width: 44%;
+      padding: 10px;
+      backdrop-filter: blur(10px);
+    }
+
+    .hud-title {
+      font-size: 9px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #60a5fa;
+      margin-bottom: 6px;
+    }
+
+    .hud-stat {
+      display: flex;
+      justify-content: space-between;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 9px;
+      padding: 4px 0;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
       color: #e2e8f0;
     }
-    .mac-menu-left, .mac-menu-right { display: flex; align-items: center; gap: 16px; }
-    .status-pill {
-      display: inline-flex;
+
+    .hud-stat:last-child {
+      border-bottom: none;
+    }
+
+    .hud-ok {
+      color: var(--green);
+    }
+
+    .mac-dock {
+      position: absolute;
+      bottom: 8px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
       align-items: center;
       gap: 6px;
-      background: rgba(34, 197, 94, 0.16);
-      color: #4ade80;
-      border: 1px solid rgba(34, 197, 94, 0.35);
-      padding: 2px 10px;
-      border-radius: 999px;
-      font-size: 0.74rem;
-      font-weight: 600;
-    }
-    .mac-desktop {
-      position: relative;
-      min-height: 410px;
-      padding: 24px;
-      display: grid;
-      grid-template-columns: 1.15fr 0.85fr;
-      gap: 20px;
-      align-items: start;
-    }
-    .mock-win {
-      background: rgba(15, 23, 42, 0.86);
-      backdrop-filter: blur(14px);
-      border: 1px solid var(--border-strong);
-      border-radius: 12px;
-      overflow: hidden;
-      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
-    }
-    .mock-win-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 10px 14px;
-      background: rgba(255, 255, 255, 0.04);
-      border-bottom: 1px solid var(--border);
-      font-size: 0.82rem;
-      font-weight: 600;
-    }
-    .traffic-lights { display: flex; gap: 6px; }
-    .tl { width: 10px; height: 10px; border-radius: 50%; }
-    .tl.r { background: #ef4444; }
-    .tl.y { background: #f59e0b; }
-    .tl.g { background: #22c55e; }
-
-    .finder-grid {
-      display: grid;
-      grid-template-columns: repeat(2, 1fr);
-      gap: 12px;
-      padding: 16px;
-    }
-    .finder-item {
-      background: rgba(255, 255, 255, 0.04);
-      border: 1px solid var(--border);
+      padding: 5px 10px;
       border-radius: 10px;
-      padding: 18px 12px;
-      text-align: center;
-      font-size: 0.8rem;
-      color: #cbd5e1;
+      background: rgba(255, 255, 255, 0.16);
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      backdrop-filter: blur(10px);
     }
-    .popover-card {
-      background: rgba(15, 23, 42, 0.92);
-      border: 1px solid var(--border-strong);
-      border-radius: 14px;
-      padding: 16px;
-      max-width: 280px;
-      margin-left: auto;
-      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
-    }
-    .popover-btn {
-      width: 100%;
-      margin: 12px 0;
-      padding: 8px 12px;
-      border-radius: 8px;
-      background: rgba(255, 255, 255, 0.08);
-      border: 1px solid var(--border);
-      color: #f8fafc;
-      font-size: 0.82rem;
-      font-weight: 600;
-      text-align: center;
-    }
-    .win-row {
-      display: flex;
-      justify-content: space-between;
-      padding: 9px 14px;
-      border-bottom: 1px solid var(--border);
-      font-size: 0.8rem;
-      color: #cbd5e1;
-    }
-    .win-row:last-child { border-bottom: none; }
-    .notepad-body {
-      padding: 14px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 0.8rem;
-      color: #cbd5e1;
-      line-height: 1.7;
-    }
-    .notepad-body .green { color: #4ade80; }
 
-    /* Section Headings */
-    section { padding: 72px 0; }
-    .section-head { text-align: center; margin-bottom: 48px; }
-    .eyebrow {
-      font-size: 0.78rem;
-      font-weight: 700;
+    .dock-icon {
+      width: 16px;
+      height: 16px;
+      border-radius: 4px;
+      background: linear-gradient(135deg, #38bdf8, #1d7afc);
+    }
+
+    .dock-icon.red { background: linear-gradient(135deg, #fb7185, #ef3b3a); }
+    .dock-icon.green { background: linear-gradient(135deg, #4ade80, #16a34a); }
+    .dock-icon.white {
+      background: #fff;
+      overflow: hidden;
+      padding: 0;
+    }
+
+    .dock-icon.white img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transform: scale(1.16);
+    }
+
+    .macbook-base {
+      height: 16px;
+      width: 104%;
+      margin-left: -2%;
+      margin-top: -2px;
+      background: linear-gradient(180deg, #94a3b8 0%, #475569 55%, #1e293b 100%);
+      border-radius: 2px 2px 14px 14px;
+      transform: rotateY(-12deg) rotateX(6deg);
+      box-shadow: 0 20px 40px rgba(0, 0, 0, 0.7);
+    }
+
+    /* Technical Callouts */
+    .callout {
+      position: absolute;
+      background: rgba(10, 13, 20, 0.92);
+      border: 1px solid var(--border-strong);
+      border-radius: 4px;
+      padding: 6px 10px;
+      font-size: 11px;
+      font-weight: 600;
+      color: #f1f5f9;
+      white-space: nowrap;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+      z-index: 5;
+    }
+
+    .callout small {
+      display: block;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10px;
+      color: #60a5fa;
+      font-weight: 500;
+    }
+
+    .callout-1 { top: 4px; left: -6px; }
+    .callout-2 { top: 0; right: -4px; }
+    .callout-3 { bottom: 6px; right: 8px; }
+
+    /* ===== COMPARISON BAR ===== */
+    .compare-bar {
+      margin-top: 24px;
+      border: 1px solid var(--border);
+      background: rgba(11, 14, 20, 0.9);
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+    }
+
+    .compare-side {
+      padding: 16px 24px;
+      font-size: 13px;
+      font-weight: 600;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+    }
+
+    .compare-side:first-child {
+      border-right: 1px solid var(--border);
+    }
+
+    .compare-label-free {
+      color: var(--blue);
+      font-weight: 900;
+      letter-spacing: 0.06em;
+    }
+
+    .compare-label-paid {
+      color: var(--muted);
+      font-weight: 800;
+      letter-spacing: 0.06em;
+    }
+
+    .compare-muted {
+      color: #94a3b8;
+    }
+
+    /* ===== SECTIONS ===== */
+    section {
+      padding: 84px 0;
+      border-top: 1px solid var(--border);
+    }
+
+    .section-tag {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      font-weight: 600;
       letter-spacing: 0.14em;
-      color: var(--blue-bright);
       text-transform: uppercase;
+      color: var(--blue);
       margin-bottom: 10px;
     }
-    .section-head h2 {
-      font-size: clamp(1.9rem, 3.8vw, 2.8rem);
-      font-weight: 800;
-      letter-spacing: -0.025em;
-      margin-bottom: 12px;
-    }
-    .section-head p { color: var(--text-muted); font-size: 1.05rem; max-width: 640px; margin: 0 auto; }
 
-    /* Features Grid */
-    .features-grid {
-      display: grid;
-      grid-template-columns: repeat(2, 1fr);
-      gap: 20px;
-    }
-    .card {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: 18px;
-      padding: 28px;
-      transition: border-color 0.2s, background 0.2s;
-    }
-    .card:hover { border-color: var(--border-strong); background: var(--bg-card-hover); }
-    .icon-box {
-      width: 44px;
-      height: 44px;
-      border-radius: 12px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      margin-bottom: 18px;
-      font-size: 1.2rem;
-    }
-    .ic-blue { background: rgba(14, 165, 233, 0.14); border: 1px solid rgba(14, 165, 233, 0.35); color: #38bdf8; }
-    .ic-purple { background: rgba(168, 85, 247, 0.14); border: 1px solid rgba(168, 85, 247, 0.35); color: #c084fc; }
-    .ic-green { background: rgba(34, 197, 94, 0.14); border: 1px solid rgba(34, 197, 94, 0.35); color: #4ade80; }
-    .ic-amber { background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.35); color: #fbbf24; }
-    .ic-cyan { background: rgba(6, 182, 212, 0.14); border: 1px solid rgba(6, 182, 212, 0.35); color: #22d3ee; }
-    .ic-red { background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.35); color: #f87171; }
-    .card h3 { font-size: 1.18rem; font-weight: 700; margin-bottom: 10px; }
-    .card p { color: var(--text-muted); font-size: 0.94rem; }
-    code {
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 0.86em;
-      background: rgba(255, 255, 255, 0.08);
-      padding: 2px 6px;
-      border-radius: 6px;
-      color: #e2e8f0;
-    }
-
-    /* Comparison Table */
-    .table-wrap {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: 18px;
-      overflow-x: auto;
-    }
-    table { width: 100%; border-collapse: collapse; text-align: left; }
-    th, td { padding: 18px 24px; border-bottom: 1px solid var(--border); font-size: 0.95rem; }
-    tr:last-child td { border-bottom: none; }
-    th { font-weight: 700; color: #cbd5e1; background: rgba(255, 255, 255, 0.02); }
-    th.highlight { color: var(--blue-bright); }
-    .text-green { color: #4ade80; font-weight: 600; }
-    .text-muted { color: var(--text-muted); }
-
-    /* Setup Steps */
-    .steps-list { display: flex; flex-direction: column; gap: 22px; }
-    .step-card {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: 18px;
-      padding: 28px;
-    }
-    .step-num {
-      width: 36px;
-      height: 36px;
-      border-radius: 50%;
-      background: #0284c7;
-      color: #fff;
-      font-weight: 700;
-      display: flex;
-      align-items: center;
-      justify-content: center;
+    .section-title {
+      font-size: clamp(28px, 3.6vw, 42px);
+      font-weight: 900;
+      text-transform: uppercase;
+      letter-spacing: -0.02em;
+      line-height: 1.08;
       margin-bottom: 14px;
     }
-    .step-card h3 { font-size: 1.25rem; margin-bottom: 8px; }
-    .step-card > p { color: var(--text-muted); margin-bottom: 16px; }
 
-    .tip-box {
-      background: rgba(245, 158, 11, 0.08);
-      border: 1px solid rgba(245, 158, 11, 0.28);
-      border-radius: 14px;
-      padding: 18px;
-      margin-top: 14px;
+    .section-sub {
+      color: var(--muted);
+      max-width: 620px;
+      margin-bottom: 42px;
+      font-size: 16px;
     }
-    .tip-title { color: #fbbf24; font-weight: 700; font-size: 0.9rem; margin-bottom: 8px; }
-    .tip-box p { font-size: 0.88rem; color: #cbd5e1; margin-bottom: 12px; }
-    .cmd-box {
+
+    .cards-3 {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 18px;
+    }
+
+    .card {
+      background: rgba(13, 16, 23, 0.9);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 26px;
+      transition: border-color 0.15s ease, transform 0.15s ease;
+    }
+
+    .card:hover {
+      border-color: var(--border-strong);
+      transform: translateY(-2px);
+    }
+
+    .card-num {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      color: var(--blue);
+      margin-bottom: 12px;
+      display: block;
+    }
+
+    .card h3 {
+      font-size: 17px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.02em;
+      margin-bottom: 10px;
+    }
+
+    .card p {
+      font-size: 14px;
+      color: var(--muted);
+    }
+
+    /* ===== SETUP STEPS ===== */
+    .steps-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 18px;
+    }
+
+    .code-box {
+      margin-top: 14px;
+      background: #06080c;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 10px 12px;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
-      background: rgba(7, 11, 20, 0.85);
-      border: 1px solid var(--border-strong);
-      border-radius: 10px;
-      padding: 10px 14px;
-    }
-    .cmd-box code {
-      background: none;
-      padding: 0;
-      color: #38bdf8;
-      font-size: 0.86rem;
+      gap: 10px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      color: #93c5fd;
       overflow-x: auto;
     }
+
     .copy-btn {
-      background: #0284c7;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid var(--border);
       color: #fff;
-      border: none;
-      border-radius: 8px;
-      padding: 7px 14px;
-      font-size: 0.82rem;
-      font-weight: 600;
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      padding: 5px 9px;
+      border-radius: 3px;
       cursor: pointer;
       flex-shrink: 0;
     }
-    .copy-btn:hover { background: #0369a1; }
 
-    .iso-link {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 14px 18px;
-      border-radius: 12px;
-      background: rgba(255, 255, 255, 0.04);
-      border: 1px solid var(--border);
-      margin-bottom: 10px;
-      font-weight: 600;
-      transition: border-color 0.2s, background 0.2s;
+    .copy-btn:hover {
+      background: var(--blue);
+      border-color: var(--blue);
     }
-    .iso-link:hover { border-color: var(--blue); background: rgba(14, 165, 233, 0.08); }
-    .iso-link span:last-child { color: var(--blue-bright); font-size: 0.9rem; }
 
-    .check-list { list-style: none; display: grid; gap: 10px; margin-top: 12px; }
-    .check-list li { display: flex; align-items: center; gap: 10px; color: #e2e8f0; font-size: 0.95rem; }
-    .check-list li::before { content: "✓"; color: var(--green); font-weight: 800; }
-
-    /* About */
-    .about-card {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: 20px;
-      padding: 36px;
-      text-align: center;
-      max-width: 820px;
-      margin: 0 auto;
+    /* ===== FAQ ===== */
+    .faq-list {
+      display: grid;
+      gap: 12px;
+      max-width: 860px;
     }
-    .about-card p { color: var(--text-muted); font-size: 1rem; margin-top: 12px; }
 
-    /* FAQ */
-    .faq-list { display: flex; flex-direction: column; gap: 14px; max-width: 860px; margin: 0 auto; }
-    .faq-item {
-      background: var(--bg-card);
+    details {
+      background: rgba(13, 16, 23, 0.9);
       border: 1px solid var(--border);
-      border-radius: 14px;
-      overflow: hidden;
+      border-radius: 6px;
+      padding: 18px 22px;
     }
-    .faq-q {
-      width: 100%;
-      background: none;
-      border: none;
-      color: var(--text);
-      font-size: 1.02rem;
+
+    summary {
       font-weight: 700;
-      padding: 20px 24px;
-      text-align: left;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
+      font-size: 15px;
       cursor: pointer;
+      list-style: none;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
     }
-    .faq-a {
-      display: none;
-      padding: 0 24px 20px;
-      color: var(--text-muted);
-      font-size: 0.94rem;
-    }
-    .faq-item.open .faq-a { display: block; }
-    .faq-item.open .faq-arrow { transform: rotate(180deg); }
-    .faq-arrow { transition: transform 0.2s; color: var(--text-muted); }
 
-    /* Footer */
+    summary::after {
+      content: "+";
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 18px;
+      color: var(--blue);
+    }
+
+    details[open] summary::after {
+      content: "−";
+    }
+
+    details p {
+      margin-top: 12px;
+      font-size: 14px;
+      color: var(--muted);
+    }
+
+    /* ===== FOOTER ===== */
     footer {
       border-top: 1px solid var(--border);
-      padding: 44px 0;
-      margin-top: 40px;
+      padding: 40px 0;
+      background: rgba(8, 10, 15, 0.92);
     }
+
     .footer-inner {
       display: flex;
       flex-wrap: wrap;
+      align-items: center;
       justify-content: space-between;
-      gap: 28px;
-      align-items: flex-start;
+      gap: 20px;
     }
-    .footer-left { max-width: 480px; }
-    .footer-left p { color: var(--text-muted); font-size: 0.86rem; margin-top: 14px; }
-    .footer-right { text-align: right; }
-    .footer-links { display: flex; flex-wrap: wrap; gap: 22px; justify-content: flex-end; margin-bottom: 14px; font-size: 0.9rem; color: #cbd5e1; }
-    .footer-credit { font-size: 0.88rem; color: var(--text-muted); }
-    .footer-credit strong { color: #fff; }
 
-    @media (max-width: 840px) {
-      nav { display: none; }
-      .features-grid, .mac-desktop { grid-template-columns: 1fr; }
-      .footer-right { text-align: left; }
-      .footer-links { justify-content: flex-start; }
+    .footer-links {
+      display: flex;
+      gap: 22px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .footer-links a:hover {
+      color: #fff;
+    }
+
+    /* ===== RESPONSIVE ===== */
+    @media (max-width: 960px) {
+      .nav-links { display: none; }
+      .hero-grid { grid-template-columns: 1fr; }
+      .compare-bar { grid-template-columns: 1fr; }
+      .compare-side:first-child { border-right: none; border-bottom: 1px solid var(--border); }
+      .cards-3, .steps-grid { grid-template-columns: 1fr; }
+      .callout { display: none; }
     }
   </style>
 </head>
 <body>
 
-  <!-- Navbar -->
-  <header>
-    <div class="container nav-inner">
+  <!-- NAVBAR -->
+  <div class="nav-wrap">
+    <nav class="navbar">
       <a href="#" class="brand">
-        <!-- Original Logo -->
-        <svg class="brand-logo" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="HyperDesk Logo">
-          <rect width="64" height="64" rx="14" fill="#FFFFFF"/>
-          <path d="M22.5 14L13.5 50H21.5L30.5 14H22.5Z" fill="#0EA5E9"/>
-          <path d="M35.5 14L26.5 50H34.5L43.5 14H35.5Z" fill="#EF4444"/>
-          <path d="M43 24H51V50H43V24Z" fill="#EF4444"/>
-        </svg>
-        <div>
-          <div class="brand-title">HyperDesk</div>
-          <div class="brand-sub">Free macOS Virtualization</div>
+        <div class="brand-logo-box" id="nav-logo">
+          <img src="logo.png" alt="HyperDesk Logo" onerror="document.getElementById('nav-logo').classList.add('fallback')" />
+          <!-- Exact Liquid Glass Fallback SVG matching your logo -->
+          <svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg" aria-label="HyperDesk Logo">
+            <defs>
+              <linearGradient id="bgGlass" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#ffffff" />
+                <stop offset="100%" stop-color="#e5ebf3" />
+              </linearGradient>
+              <linearGradient id="blueBar" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#3b9eff" />
+                <stop offset="100%" stop-color="#0b5ef2" />
+              </linearGradient>
+              <linearGradient id="redBar" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#ff4d6d" />
+                <stop offset="100%" stop-color="#c9183a" />
+              </linearGradient>
+              <linearGradient id="redWedge" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#ff3b30" />
+                <stop offset="100%" stop-color="#b91c1c" />
+              </linearGradient>
+            </defs>
+            <rect x="2" y="2" width="96" height="96" rx="22" fill="url(#bgGlass)" stroke="#cbd5e1" stroke-width="2" />
+            <line x1="29" y1="67" x2="50" y2="33" stroke="url(#blueBar)" stroke-width="13" stroke-linecap="round" />
+            <line x1="49" y1="67" x2="70" y2="33" stroke="url(#redBar)" stroke-width="13" stroke-linecap="round" />
+            <path d="M67 66 C67 72 76 72 76 66 L76 47 C76 45 74 45 73 47 L67 59 Z" fill="url(#redWedge)" />
+          </svg>
+        </div>
+        <div class="brand-text">
+          <span class="brand-name">HYPERDESK</span>
+          <span class="brand-sub">Free macOS Virtualization</span>
         </div>
       </a>
 
-      <nav>
-        <a href="#features">Features</a>
-        <a href="#modes">Modes</a>
-        <a href="#setup">Setup Guide</a>
-        <a href="#about">About Mudassir</a>
-        <a href="#faq">FAQ</a>
-      </nav>
+      <ul class="nav-links">
+        <li><a href="#features">Features</a></li>
+        <li><a href="#modes">Modes</a></li>
+        <li><a href="#how-it-works">How It Works</a></li>
+        <li><a href="#setup">Setup Guide</a></li>
+        <li><a href="#faq">FAQ</a></li>
+      </ul>
 
-      <a class="btn-primary" href="https://github.com/jawedmudassir11-bit/Mudassar-Parallel-Dexter/releases/download/v1.0.0/Mudassir-Parallels-Desktop.dmg">
-        Download Free
-      </a>
+      <a href="#download" class="nav-cta">Download Free (DMG)</a>
+    </nav>
+  </div>
+
+  <!-- HERO -->
+  <header class="hero" id="download">
+    <div class="container">
+      <div class="hero-grid">
+        <div>
+          <div class="badge">
+            <span class="badge-star">★</span>
+            100% Free Forever • Open Source GPLv2 • No Subscriptions
+          </div>
+
+          <h1>
+            Run Windows<br />
+            Side-by-Side<br />
+            On Your Mac.<br />
+            Zero Cost. Forever.
+          </h1>
+
+          <p class="hero-desc">
+            Ditch the $99/year subscription. Run Windows 11 at native speed with Apple HVF and QEMU. Designed for Apple Silicon &amp; Intel Macs.
+          </p>
+
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="https://github.com/jawedmudassir11-bit/Mudassar-Parallel-Dexter/releases/download/v1.0.0/HyperDesk-arm64.dmg">
+              Download for Apple Silicon
+            </a>
+            <a class="btn btn-secondary" href="https://github.com/jawedmudassir11-bit/Mudassar-Parallel-Dexter/releases/download/v1.0.0/HyperDesk-x64.dmg">
+              Download for Intel Mac (x64)
+            </a>
+          </div>
+
+          <div class="hero-meta">
+            v1.0.0 DMG • Ad-Hoc Signed Mac App • GitHub Open Source
+          </div>
+        </div>
+
+        <!-- 3D MACBOOK VISUAL -->
+        <div class="hero-visual">
+          <div class="callout callout-1">
+            Coherence Mode
+            <small>^⌘C Instant Toggle</small>
+          </div>
+          <div class="callout callout-2">
+            Native Apple HVF
+            <small>Hardware Acceleration</small>
+          </div>
+          <div class="callout callout-3">
+            Virtual TPM 2.0
+            <small>Windows 11 Ready</small>
+          </div>
+
+          <div class="macbook-stage">
+            <div class="macbook-lid">
+              <div class="macbook-screen">
+                <div class="mac-menubar">
+                  <span> HyperDesk &nbsp; File &nbsp; Edit &nbsp; VM</span>
+                  <span>HVF Active • 100%</span>
+                </div>
+
+                <div class="win-floating win-left">
+                  <div class="win-titlebar">
+                    <div class="dots">
+                      <span style="background:#ef4444"></span>
+                      <span style="background:#f59e0b"></span>
+                      <span style="background:#22c55e"></span>
+                    </div>
+                    <span>Windows 11 • File Explorer</span>
+                  </div>
+                  <div class="win-body">
+                    <div class="win-tile">Mac Desktop</div>
+                    <div class="win-tile">Documents</div>
+                    <div class="win-tile">Downloads</div>
+                    <div class="win-tile">Shared Drive</div>
+                  </div>
+                </div>
+
+                <div class="win-floating win-right">
+                  <div class="hud-title">Live Performance</div>
+                  <div class="hud-stat"><span>RAM</span><span>8 GB Auto</span></div>
+                  <div class="hud-stat"><span>CPU</span><span>4 Cores</span></div>
+                  <div class="hud-stat"><span>Disk</span><span class="hud-ok">VirtIO-SCSI</span></div>
+                  <div class="hud-stat"><span>TRIM</span><span class="hud-ok">Enabled</span></div>
+                </div>
+
+                <div class="mac-dock">
+                  <div class="dock-icon"></div>
+                  <div class="dock-icon green"></div>
+                  <div class="dock-icon red"></div>
+                  <div class="dock-icon white">
+                    <img src="logo.png" alt="" onerror="this.style.display='none'" />
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="macbook-base"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- COMPARISON BAR -->
+      <div class="compare-bar">
+        <div class="compare-side">
+          <span class="compare-label-free">HYPERDESK:</span>
+          <span>$0/year</span> • <span>Full Coherence</span> • <span>Snapshots</span> • <span>Unlimited</span>
+        </div>
+        <div class="compare-side compare-muted">
+          <span class="compare-label-paid">PAID APPS:</span>
+          <span>$99+/year</span> • <span>Subscription Locked</span> • <span>Restricted</span>
+        </div>
+      </div>
     </div>
   </header>
 
-  <!-- Hero -->
-  <section class="hero">
-    <div class="container">
-      <div class="pill-badge">
-        <span class="dot-green"></span>
-        100% Free Forever • Intel &amp; Apple Silicon macOS • Powered by QEMU + Apple HVF
-      </div>
-
-      <h1>
-        Run Windows Side by Side on Your Mac.
-        <span>Completely Free.</span>
-      </h1>
-
-      <p class="hero-quote">
-        “Great tools shouldn’t sit behind paywalls — built to give every Mac user Windows freedom at zero cost.”
-      </p>
-
-      <div class="hero-actions">
-        <a class="btn-primary" href="https://github.com/jawedmudassir11-bit/Mudassar-Parallel-Dexter/releases/download/v1.0.0/Mudassir-Parallels-Desktop.dmg">
-          ↓ Download for Intel Mac (x64)
-        </a>
-        <a class="btn-secondary" href="https://github.com/jawedmudassir11-bit/Mudassar-Parallel-Dexter/releases/download/v1.0.0/Mudassir-Parallels-Desktop.dmg">
-          Download for Apple Silicon (M1–M4)
-        </a>
-      </div>
-
-      <a href="#setup" class="hero-sublink">How to Install in 3 Easy Steps ↓</a>
-    </div>
-  </section>
-
-  <!-- Interactive Modes Preview -->
-  <section id="modes" class="modes-section">
-    <div class="container">
-      <div class="mode-tabs-wrap">
-        <div class="mode-tabs" role="tablist">
-          <button class="mode-tab" data-mode="window">Window Mode</button>
-          <button class="mode-tab" data-mode="fullscreen">Full Screen</button>
-          <button class="mode-tab active" data-mode="coherence">Coherence Mode (^⌘C)</button>
-        </div>
-      </div>
-
-      <div class="mac-frame">
-        <div class="mac-menubar">
-          <div class="mac-menu-left">
-            <strong> HyperDesk</strong>
-            <span>File</span>
-            <span>View</span>
-            <span>Virtual Machine</span>
-            <span>Window</span>
-          </div>
-          <div class="mac-menu-right">
-            <span class="status-pill" id="modeBadge">● Coherence Active</span>
-            <span>Thu 4:29 PM</span>
-          </div>
-        </div>
-
-        <div class="mac-desktop" id="desktopPreview">
-          <!-- Left: macOS Finder -->
-          <div class="mock-win" id="finderWin">
-            <div class="mock-win-head">
-              <div class="traffic-lights"><span class="tl r"></span><span class="tl y"></span><span class="tl g"></span></div>
-              <span>Finder — Documents</span>
-              <span></span>
-            </div>
-            <div class="finder-grid">
-              <div class="finder-item">📁 Projects</div>
-              <div class="finder-item">📁 School</div>
-              <div class="finder-item">📄 Notes.pdf</div>
-              <div class="finder-item">📄 AppLogo.svg</div>
-            </div>
-          </div>
-
-          <!-- Right: Popover + Notepad -->
-          <div style="display:flex; flex-direction:column; gap:16px;">
-            <div class="popover-card">
-              <div style="display:flex; align-items:center; gap:10px;">
-                <svg width="28" height="28" viewBox="0 0 64 64" fill="none" style="border-radius:6px;">
-                  <rect width="64" height="64" rx="14" fill="#FFFFFF"/>
-                  <path d="M22.5 14L13.5 50H21.5L30.5 14H22.5Z" fill="#0EA5E9"/>
-                  <path d="M35.5 14L26.5 50H34.5L43.5 14H35.5Z" fill="#EF4444"/>
-                  <path d="M43 24H51V50H43V24Z" fill="#EF4444"/>
-                </svg>
-                <div>
-                  <div style="font-weight:700; font-size:0.9rem;">HyperDesk</div>
-                  <div style="font-size:0.75rem; color:#4ade80;" id="popoverStatus">• Coherence Mode Active</div>
-                </div>
-              </div>
-              <div class="popover-btn">⊞ Windows Start Menu</div>
-              <div style="display:flex; justify-content:space-between; font-size:0.8rem;">
-                <span>Windows 11</span>
-                <span style="color:#4ade80;">Running</span>
-              </div>
-              <div style="font-size:0.76rem; color:var(--text-muted); margin-top:4px;">Pause • Shut Down</div>
-            </div>
-
-            <div class="mock-win">
-              <div class="mock-win-head">
-                <span>Notes.txt — Notepad</span>
-                <span style="color:var(--text-muted);">— □ ×</span>
-              </div>
-              <div class="notepad-body" id="notepadText">
-                Coherence Mode Active!<br/>
-                No Windows desktop.<br/>
-                No taskbar.<br/>
-                <span class="green">Apple HVF Speed.</span>
-              </div>
-            </div>
-          </div>
-
-          <!-- Bottom: Windows File Explorer -->
-          <div class="mock-win" style="grid-column: 1 / -1; max-width: 460px; margin: 0 auto; width: 100%;">
-            <div class="mock-win-head">
-              <span>📁 File Explorer (Win 11)</span>
-              <span style="color:var(--text-muted);">— □ ×</span>
-            </div>
-            <div class="win-row"><span>Mac Desktop</span><span class="text-green">Shared</span></div>
-            <div class="win-row"><span>homework.docx</span><span class="text-muted">24 KB</span></div>
-            <div class="win-row"><span>game_build.exe</span><span class="text-muted">12 MB</span></div>
-          </div>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- Features -->
+  <!-- FEATURES -->
   <section id="features">
     <div class="container">
-      <div class="section-head">
-        <div class="eyebrow">Built for Speed &amp; Simplicity</div>
-        <h2>Everything You Need. Zero Subscriptions.</h2>
-        <p>All the essential features Mac users love, engineered on free open-source foundations.</p>
-      </div>
+      <div class="section-tag">[01] Capabilities</div>
+      <h2 class="section-title">Built for Speed. Zero Bloat.</h2>
+      <p class="section-sub">Parallels-grade storage, memory, and display architecture built directly on top of open-source QEMU and Apple's native Hypervisor Framework.</p>
 
-      <div class="features-grid">
+      <div class="cards-3">
         <div class="card">
-          <div class="icon-box ic-blue">⚡</div>
-          <h3>Apple HVF Speed</h3>
-          <p>Uses Apple’s native Hypervisor Framework (<code>-accel hvf</code>) so Windows runs at near-native hardware speed without sluggish CPU translation.</p>
+          <span class="card-num">01 / ACCELERATION</span>
+          <h3>Native Apple HVF</h3>
+          <p>Hardware-accelerated execution on both Apple Silicon (M1–M4) and Intel Macs with Hyper-V enlightenments for ultra-low idle CPU usage.</p>
         </div>
-
         <div class="card">
-          <div class="icon-box ic-purple">🪟</div>
-          <h3>True Coherence Mode (^⌘C)</h3>
-          <p>Run Windows apps directly on your Mac desktop right next to Finder and Safari. Works on both Windows 10/11 Home &amp; Pro — no RDP hacks needed.</p>
+          <span class="card-num">02 / STORAGE</span>
+          <h3>Expanding Disk + TRIM</h3>
+          <p>Thin-provisioned QCOW2 disks with VirtIO-SCSI iothread, UNMAP/TRIM, and one-click Compact Disk to reclaim unused macOS storage.</p>
         </div>
-
         <div class="card">
-          <div class="icon-box ic-green">✓</div>
-          <h3>Guided 4-Step Setup Wizard</h3>
-          <p>Automatically checks your Mac hardware, sets up the free QEMU engine, and links straight to Microsoft’s official Windows ISO download page.</p>
+          <span class="card-num">03 / WORKFLOW</span>
+          <h3>Zero-Copy Shared Folders</h3>
+          <p>Access your Mac Desktop, Documents, and Downloads inside Windows—or drag and drop any Finder file straight into the VM window.</p>
         </div>
-
         <div class="card">
-          <div class="icon-box ic-amber">🕒</div>
-          <h3>Instant Snapshots</h3>
-          <p>Save your exact Windows state before installing apps or updates, and roll back in one click anytime using built-in <code>.qcow2</code> snapshots.</p>
+          <span class="card-num">04 / MEMORY</span>
+          <h3>Auto RAM &amp; CPU Balance</h3>
+          <p>Smart defaults reserve resources for macOS while VirtIO Memory Ballooning returns idle guest RAM automatically.</p>
         </div>
-
         <div class="card">
-          <div class="icon-box ic-cyan">📁</div>
-          <h3>Shared Folders &amp; Clipboard</h3>
-          <p>Access your Mac Desktop, Documents, and Downloads directly inside Windows File Explorer, plus seamless copy and paste across both systems.</p>
+          <span class="card-num">05 / SAFETY</span>
+          <h3>Instant Delta Snapshots</h3>
+          <p>Freeze your Windows state in seconds without duplicating your entire virtual hard drive. Roll back anytime with one click.</p>
         </div>
-
         <div class="card">
-          <div class="icon-box ic-red">🛡️</div>
-          <h3>Windows 11 Ready</h3>
-          <p>Includes automatic UEFI firmware, virtual TPM 2.0 via <code>swtpm</code>, and VirtIO drivers so Windows 11 installs smoothly with zero hardware errors.</p>
+          <span class="card-num">06 / SECURITY</span>
+          <h3>Virtual TPM 2.0 &amp; UEFI</h3>
+          <p>Built-in swtpm TPM 2.0 and EDK II UEFI firmware let you install official Windows 11 ISOs with zero registry hacks.</p>
         </div>
       </div>
     </div>
   </section>
 
-  <!-- Comparison Table -->
-  <section>
+  <!-- MODES -->
+  <section id="modes">
     <div class="container">
-      <div class="section-head">
-        <h2>Why Pay $99+ Every Year?</h2>
-        <p>Compare HyperDesk against commercial subscription apps.</p>
-      </div>
+      <div class="section-tag">[02] View Modes</div>
+      <h2 class="section-title">Run Windows Your Way.</h2>
+      <p class="section-sub">Switch seamlessly between desktop views with a single shortcut.</p>
 
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Feature</th>
-              <th class="highlight">HyperDesk</th>
-              <th>Paid Virtualization Apps ($99+/yr)</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td>Price</td>
-              <td class="text-green">100% Free Forever</td>
-              <td class="text-muted">$99 – $149 / year subscription</td>
-            </tr>
-            <tr>
-              <td>Free Trial Limits</td>
-              <td>None — unlimited use</td>
-              <td class="text-muted">Locks after 14 days</td>
-            </tr>
-            <tr>
-              <td>Coherence Side-by-Side Mode</td>
-              <td class="text-green">✓ Included (^⌘C)</td>
-              <td class="text-muted">✓ Included</td>
-            </tr>
-            <tr>
-              <td>Windows 11 Home &amp; Pro Support</td>
-              <td class="text-green">✓ Both Supported</td>
-              <td class="text-muted">✓ Both Supported</td>
-            </tr>
-            <tr>
-              <td>Snapshots &amp; Shared Folders</td>
-              <td class="text-green">✓ Included Free</td>
-              <td class="text-muted">✓ Often Pro-tier only</td>
-            </tr>
-            <tr>
-              <td>Open-Source Engine</td>
-              <td class="text-green">✓ QEMU + Apple HVF (GPLv2)</td>
-              <td class="text-muted">× Closed / Proprietary</td>
-            </tr>
-          </tbody>
-        </table>
+      <div class="cards-3">
+        <div class="card">
+          <span class="card-num">MODE A • ^⌘C</span>
+          <h3>Coherence Mode</h3>
+          <p>Hide the Windows desktop and float individual Windows apps right next to Finder, Safari, and VS Code on your Mac.</p>
+        </div>
+        <div class="card">
+          <span class="card-num">MODE B</span>
+          <h3>Window Mode</h3>
+          <p>Keep Windows 11 inside a crisp resizable macOS window with auto-scaling resolution, drag-and-drop, and toolbar controls.</p>
+        </div>
+        <div class="card">
+          <span class="card-num">MODE C</span>
+          <h3>Fullscreen Space</h3>
+          <p>Swipe between macOS and a dedicated full-screen Windows 11 desktop using standard Mac trackpad gestures.</p>
+        </div>
       </div>
     </div>
   </section>
 
-  <!-- 3-Step Setup Guide -->
+  <!-- HOW IT WORKS -->
+  <section id="how-it-works">
+    <div class="container">
+      <div class="section-tag">[03] Architecture</div>
+      <h2 class="section-title">Transparent Open-Source Stack.</h2>
+      <p class="section-sub">No proprietary kernel extensions, no background subscription daemons, and no telemetry.</p>
+
+      <div class="cards-3">
+        <div class="card">
+          <span class="card-num">LAYER 1</span>
+          <h3>Apple HVF + QEMU</h3>
+          <p>Talks directly to macOS Hypervisor.framework with VirtIO-SCSI, VirtIO-Net, and VirtIO-Balloon drivers for near-native I/O.</p>
+        </div>
+        <div class="card">
+          <span class="card-num">LAYER 2</span>
+          <h3>Auto-Sleep &amp; Clean Quit</h3>
+          <p>Automatically pauses VMs when your MacBook lid closes and triggers graceful ACPI shutdowns to keep virtual disks corruption-free.</p>
+        </div>
+        <div class="card">
+          <span class="card-num">LAYER 3</span>
+          <h3>Dual-Arch Native DMGs</h3>
+          <p>Separate native builds for Apple Silicon (arm64) and Intel (x64) with macOS adaptive Liquid Glass icons.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SETUP GUIDE -->
   <section id="setup">
     <div class="container">
-      <div class="section-head">
-        <div class="eyebrow">Quick Start</div>
-        <h2>Install in 3 Easy Steps</h2>
-        <p>Go from download to a running Windows 11 desktop in minutes.</p>
-      </div>
+      <div class="section-tag">[04] Setup Guide</div>
+      <h2 class="section-title">Up and Running in 3 Steps.</h2>
+      <p class="section-sub">Install HyperDesk and boot Windows 11 in minutes.</p>
 
-      <div class="steps-list">
-        <div class="step-card">
-          <div class="step-num">1</div>
-          <h3>Download &amp; Drag to Applications</h3>
-          <p>Download the <code>.dmg</code> for your Mac (Intel or Apple Silicon), open it, and drag <strong>HyperDesk</strong> into your Applications folder.</p>
-
-          <div class="tip-box">
-            <div class="tip-title">🔒 First-Time Mac Security Tip</div>
-            <p>Because this app is 100% free (unsigned), macOS may ask to confirm on first launch. Just open <strong>System Settings → Privacy &amp; Security → Open Anyway</strong>, or paste this in Terminal:</p>
-            <div class="cmd-box">
-              <code id="xattrCmd">xattr -cr "/Applications/Mudassir Parallels Desktop.app"</code>
-              <button class="copy-btn" onclick="copyCmd(this)">Copy</button>
-            </div>
+      <div class="steps-grid">
+        <div class="card">
+          <span class="card-num">STEP 01</span>
+          <h3>Download &amp; Unblock</h3>
+          <p>Drag <strong>HyperDesk.app</strong> into Applications. Because HyperDesk is 100% free and ad-hoc signed, run this once in Terminal to clear macOS Gatekeeper:</p>
+          <div class="code-box">
+            <code id="cmd-xattr">xattr -cr "/Applications/HyperDesk.app"</code>
+            <button class="copy-btn" onclick="copyText('cmd-xattr', this)">Copy</button>
           </div>
         </div>
 
-        <div class="step-card">
-          <div class="step-num">2</div>
-          <h3>Grab Official Windows 11 ISO</h3>
-          <p>Download the official Windows 11 <code>.iso</code> file directly from Microsoft for free, then drop it into Step 3 of the Setup Wizard.</p>
-
-          <a class="iso-link" href="https://www.microsoft.com/software-download/windows11" target="_blank" rel="noopener">
-            <span>Intel Mac (x64 ISO)</span>
-            <span>Microsoft.com ↗</span>
-          </a>
-          <a class="iso-link" href="https://www.microsoft.com/software-download/windows11arm64" target="_blank" rel="noopener">
-            <span>Apple Silicon (Arm64 ISO)</span>
-            <span>Microsoft.com ↗</span>
-          </a>
-          <p style="font-size:0.84rem; color:var(--text-muted); margin-top:10px;">Tip: Do not double-click the .iso in macOS — select it inside the wizard.</p>
+        <div class="card">
+          <span class="card-num">STEP 02</span>
+          <h3>Attach Windows 11 ISO</h3>
+          <p>Open the Setup Wizard, drop in your Windows 11 ISO (ARM64 for Apple Silicon, x64 for Intel), and leave <strong>Auto-Mount VirtIO Drivers</strong> enabled.</p>
         </div>
 
-        <div class="step-card">
-          <div class="step-num">3</div>
-          <h3>Boot Windows &amp; Install Tools</h3>
-          <p>Click <strong>Start</strong> to install Windows 11. Once you reach the Windows desktop, click <strong>Install Guest Tools</strong> in the dashboard to unlock:</p>
-          <ul class="check-list">
-            <li>True Coherence Mode (^⌘C)</li>
-            <li>Dynamic Auto-Resize Display</li>
-            <li>Shared Mac Folders</li>
-            <li>Bidirectional Copy &amp; Paste</li>
-          </ul>
+        <div class="card">
+          <span class="card-num">STEP 03</span>
+          <h3>Install &amp; Enjoy</h3>
+          <p>Click <strong>Start</strong>, load the VirtIO storage driver if prompted, and run the built-in Guest Tools inside Windows to unlock Coherence, Shared Folders, and Auto-Resize.</p>
         </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- About Mudassir -->
-  <section id="about">
-    <div class="container">
-      <div class="about-card">
-        <div class="eyebrow">About the Creator</div>
-        <h2 style="font-size:1.9rem; font-weight:800;">Built by Mudassir Jawed</h2>
-        <p>
-          HyperDesk is an independent open-source project built in India to give students, developers, and everyday Mac users a fast, subscription-free way to run Windows apps side by side on macOS using QEMU, Apple HVF, and VirtIO.
-        </p>
       </div>
     </div>
   </section>
@@ -886,122 +1030,64 @@
   <!-- FAQ -->
   <section id="faq">
     <div class="container">
-      <div class="section-head">
-        <div class="eyebrow">Questions &amp; Answers</div>
-        <h2>Frequently Asked Questions</h2>
-      </div>
-
+      <div class="section-tag">[05] FAQ</div>
+      <h2 class="section-title">Common Questions.</h2>
       <div class="faq-list">
-        <div class="faq-item open">
-          <button class="faq-q">Is HyperDesk really 100% free? <span class="faq-arrow">⌄</span></button>
-          <div class="faq-a">
-            Yes! There are no subscriptions, no 14-day trials, and no paid upgrades. It is powered by free open-source tools (QEMU, swtpm, and VirtIO) combined with Apple’s built-in Hypervisor Framework.
-          </div>
-        </div>
-
-        <div class="faq-item open">
-          <button class="faq-q">Do I need to download a Windows ISO separately? <span class="faq-arrow">⌄</span></button>
-          <div class="faq-a">
-            Yes. Just like commercial virtualization apps, the installer does not pack Microsoft’s Windows files inside it. Step 3 of the Setup Wizard gives you a direct button to download the official Windows 11 ISO from Microsoft’s website.
-          </div>
-        </div>
-
-        <div class="faq-item">
-          <button class="faq-q">Why does macOS show an “unverified developer” message, and how do I fix it in 5 seconds? <span class="faq-arrow">⌄</span></button>
-          <div class="faq-a">
-            Because HyperDesk is completely free and not signed with a paid $99/year Apple Developer certificate, macOS Gatekeeper asks you to confirm the first launch. Go to <strong>System Settings → Privacy &amp; Security → Open Anyway</strong>, or run the <code>xattr -cr</code> command shown in Step 1.
-          </div>
-        </div>
-
-        <div class="faq-item">
-          <button class="faq-q">Does Coherence Mode work on Windows 11 Home? <span class="faq-arrow">⌄</span></button>
-          <div class="faq-a">
-            Yes. HyperDesk uses its own lightweight Go guest agent over a VirtIO serial channel rather than Remote Desktop (RDP), so Coherence Mode works on both Windows 10/11 Home and Pro editions.
-          </div>
-        </div>
+        <details open>
+          <summary>Is HyperDesk really 100% free?</summary>
+          <p>Yes. HyperDesk is open-source software released on GitHub with no paywalls, trial timers, or annual subscriptions.</p>
+        </details>
+        <details>
+          <summary>Which download should I pick: Apple Silicon or Intel?</summary>
+          <p>Click the Apple menu () → About This Mac. If your chip says M1, M2, M3, or M4, download <strong>Apple Silicon</strong>. If it says Intel, download <strong>Intel Mac (x64)</strong>.</p>
+        </details>
+        <details>
+          <summary>Why does macOS say "unverified developer" on first launch?</summary>
+          <p>Apple charges $99/year for notarized developer certificates. Running <code>xattr -cr "/Applications/HyperDesk.app"</code> in Terminal tells macOS you trust this free open-source build.</p>
+        </details>
+        <details>
+          <summary>Does it include a Windows 11 license or ISO?</summary>
+          <p>No—just like Parallels or UTM, you bring your own official Windows 11 ISO from Microsoft and attach it in the Setup Wizard.</p>
+        </details>
       </div>
     </div>
   </section>
 
-  <!-- Footer -->
+  <!-- FOOTER -->
   <footer>
     <div class="container footer-inner">
-      <div class="footer-left">
-        <div class="brand">
-          <svg class="brand-logo" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <rect width="64" height="64" rx="14" fill="#FFFFFF"/>
-            <path d="M22.5 14L13.5 50H21.5L30.5 14H22.5Z" fill="#0EA5E9"/>
-            <path d="M35.5 14L26.5 50H34.5L43.5 14H35.5Z" fill="#EF4444"/>
-            <path d="M43 24H51V50H43V24Z" fill="#EF4444"/>
+      <div class="brand">
+        <div class="brand-logo-box" id="footer-logo">
+          <img src="logo.png" alt="HyperDesk Logo" onerror="document.getElementById('footer-logo').classList.add('fallback')" />
+          <svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
+            <rect x="2" y="2" width="96" height="96" rx="22" fill="#f8fafc" stroke="#cbd5e1" stroke-width="2" />
+            <line x1="29" y1="67" x2="50" y2="33" stroke="#1d7afc" stroke-width="13" stroke-linecap="round" />
+            <line x1="49" y1="67" x2="70" y2="33" stroke="#ef3b3a" stroke-width="13" stroke-linecap="round" />
+            <path d="M67 66 C67 72 76 72 76 66 L76 47 C76 45 74 45 73 47 L67 59 Z" fill="#dc2626" />
           </svg>
-          <div class="brand-title" style="font-size:1.2rem;">HyperDesk</div>
         </div>
-        <p>
-          “Great tools shouldn’t sit behind paywalls.” Powered by QEMU &amp; VirtIO under GPLv2. Independent open-source project, not affiliated with Parallels International GmbH or Microsoft.
-        </p>
+        <div class="brand-text">
+          <span class="brand-name">HYPERDESK</span>
+          <span class="brand-sub">hyperdesk.is-a.dev</span>
+        </div>
       </div>
 
-      <div class="footer-right">
-        <div class="footer-links">
-          <a href="#features">Features</a>
-          <a href="#modes">Modes</a>
-          <a href="#setup">Setup Guide</a>
-          <a href="#about">About Mudassir</a>
-          <a href="#faq">FAQ</a>
-        </div>
-        <div class="footer-credit">Created with passion by <strong>Mudassir Jawed</strong> • India</div>
+      <div class="footer-links">
+        <a href="https://github.com/jawedmudassir11-bit/Mudassar-Parallel-Dexter" target="_blank" rel="noopener">GitHub Repo</a>
+        <a href="https://github.com/jawedmudassir11-bit/Mudassar-Parallel-Dexter/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="#setup">Setup Guide</a>
+        <a href="#faq">FAQ</a>
       </div>
     </div>
   </footer>
 
   <script>
-    // Mode switcher
-    const modeData = {
-      window: {
-        badge: "● Window Mode Active",
-        status: "• Running in macOS Window",
-        note: "Window Mode Active!<br/>Full Windows 11 desktop inside a resizable macOS window.<br/><span class='green'>Apple HVF Speed.</span>",
-        showFinder: true
-      },
-      fullscreen: {
-        badge: "● Full Screen Active",
-        status: "• Dedicated macOS Space",
-        note: "Full Screen Mode Active!<br/>Swipe between macOS and Windows 11 with a 3-finger gesture.<br/><span class='green'>Apple HVF Speed.</span>",
-        showFinder: false
-      },
-      coherence: {
-        badge: "● Coherence Active",
-        status: "• Coherence Mode Active",
-        note: "Coherence Mode Active!<br/>No Windows desktop.<br/>No taskbar.<br/><span class='green'>Apple HVF Speed.</span>",
-        showFinder: true
-      }
-    };
-
-    document.querySelectorAll(".mode-tab").forEach(btn => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll(".mode-tab").forEach(b => b.classList.remove("active"));
-        btn.classList.add("active");
-        const m = modeData[btn.dataset.mode];
-        document.getElementById("modeBadge").textContent = m.badge;
-        document.getElementById("popoverStatus").textContent = m.status;
-        document.getElementById("notepadText").innerHTML = m.note;
-        document.getElementById("finderWin").style.opacity = m.showFinder ? "1" : "0.25";
-      });
-    });
-
-    // FAQ Accordion
-    document.querySelectorAll(".faq-q").forEach(q => {
-      q.addEventListener("click", () => {
-        q.parentElement.classList.toggle("open");
-      });
-    });
-
-    // Copy Terminal command
-    function copyCmd(btn) {
-      const text = document.getElementById("xattrCmd").textContent;
+    function copyText(id, btn) {
+      const text = document.getElementById(id).innerText;
       navigator.clipboard.writeText(text).then(() => {
-        btn.textContent = "Copied!";
-        setTimeout(() => btn.textContent = "Copy", 1800);
+        const prev = btn.innerText;
+        btn.innerText = 'Copied';
+        setTimeout(() => (btn.innerText = prev), 1500);
       });
     }
   </script>
