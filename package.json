@@ -1,0 +1,109 @@
+{
+  "name": "hyperdesk",
+  "version": "1.0.0",
+  "description": "HyperDesk — 100% Free & Open-Source macOS desktop virtualization powered by QEMU, Apple Hypervisor Framework (HVF), swtpm, and Go guest agent Coherence Mode.",
+  "main": "electron/main.js",
+  "author": "Mudassir",
+  "license": "GPL-2.0-or-later",
+  "scripts": {
+    "dev:ui": "vite --port 5173",
+    "build:ui": "vite build",
+    "build:assets": "bash scripts/generate-assets.sh",
+    "build:iso": "bash scripts/build-tools-iso.sh && bash scripts/build-unattend-iso.sh",
+    "test": "node --test tests/*.test.js && (cd guest-agent && go test -count=1 ./...)",
+    "test:node": "node --test tests/*.test.js",
+    "start": "npm run build:ui && electron .",
+    "start:dev": "ELECTRON_DEV=1 electron .",
+    "build:dir": "npm run build:ui && npm run build:iso && electron-builder --mac dir",
+    "build:dmg": "npm run build:ui && npm run build:iso && electron-builder --mac dmg --x64 --arm64"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^35.1.5",
+    "electron-builder": "^25.1.8",
+    "vite": "^6.2.6"
+  },
+  "build": {
+    "appId": "dev.is-a.hyperdesk.app",
+    "productName": "HyperDesk",
+    "copyright": "Copyright © 2026 HyperDesk. Free Forever & Open Source.",
+    "afterSign": "scripts/after-sign.js",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "electron/**/*",
+      "dist-ui/**/*",
+      "assets/icon.png",
+      "assets/icon.icns",
+      "assets/trayTemplate.png",
+      "assets/trayTemplate@2x.png",
+      "THIRD_PARTY_LICENSES.txt",
+      "INSTALL_README.md",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/drivers",
+        "to": "drivers",
+        "filter": ["**/*"]
+      },
+      {
+        "from": "resources/MudassirTools.iso",
+        "to": "MudassirTools.iso"
+      },
+      {
+        "from": "resources/Win11Unattend.iso",
+        "to": "Win11Unattend.iso"
+      }
+    ],
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "icon": "assets/icon.icns",
+      "hardenedRuntime": true,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
+      "sign": "scripts/adhoc-sign.js",
+      "gatekeeperAssess": false,
+      "target": [
+        {
+          "target": "dmg",
+          "arch": ["x64", "arm64"]
+        }
+      ],
+      "extendInfo": {
+        "NSHighResolutionCapable": true,
+        "LSMinimumSystemVersion": "13.0"
+      }
+    },
+    "dmg": {
+      "artifactName": "HyperDesk-${arch}.${ext}",
+      "title": "HyperDesk",
+      "icon": "assets/icon.icns",
+      "background": "build/dmg-background.png",
+      "window": {
+        "width": 680,
+        "height": 440
+      },
+      "contents": [
+        {
+          "x": 195,
+          "y": 230,
+          "type": "file"
+        },
+        {
+          "x": 485,
+          "y": 230,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ],
+      "format": "ULFO"
+    }
+  }
+}

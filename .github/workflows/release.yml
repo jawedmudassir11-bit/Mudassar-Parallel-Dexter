@@ -1,0 +1,90 @@
+name: Release HyperDesk macOS DMGs
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'GitHub Release tag (default: v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Go compiler
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
+      - name: Install QEMU & swtpm (for test suite)
+        run: brew install qemu swtpm
+
+      - name: Download VirtIO Windows drivers ISO
+        run: |
+          mkdir -p resources/drivers
+          curl -fL "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso" \
+            -o resources/drivers/virtio-win.iso
+
+      - name: Install dependencies (npm ci)
+        run: npm ci
+
+      - name: Ensure app assets exist & build UI and guest ISOs
+        run: |
+          if [ ! -f assets/icon.icns ] || [ ! -f build/dmg-background.png ]; then
+            bash scripts/generate-assets.sh
+          fi
+          npm run build:ui
+          npm run build:iso
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Build HyperDesk-x64.dmg and HyperDesk-arm64.dmg (ad-hoc signed)
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          rm -rf dist
+          npx electron-builder --mac dmg --x64 --arm64
+
+      - name: Verify DMG checksums and code signatures
+        run: |
+          ls -lh dist/HyperDesk-x64.dmg dist/HyperDesk-arm64.dmg
+          hdiutil verify dist/HyperDesk-x64.dmg
+          hdiutil verify dist/HyperDesk-arm64.dmg
+          for app in dist/mac*/HyperDesk.app; do
+            echo "Verifying ad-hoc signature on $app"
+            codesign --verify --deep --strict --verbose=2 "$app"
+          done
+
+      - name: Upload both DMGs to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || (startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v1.0.0') }}"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "HyperDesk $TAG" --notes "HyperDesk macOS Intel (x64) & Apple Silicon (arm64) Releases"
+          fi
+          gh release upload "$TAG" \
+            dist/HyperDesk-x64.dmg \
+            dist/HyperDesk-arm64.dmg \
+            --clobber

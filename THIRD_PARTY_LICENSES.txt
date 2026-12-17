@@ -1,0 +1,40 @@
+Mudassir Parallels Desktop — Third-Party Open-Source Licenses & Notices
+=========================================================================
+
+Mudassir Parallels Desktop is 100% free and open source. In accordance with
+open-source licensing requirements (including GPLv2 process separation), this
+document summarizes the third-party components used or invoked by the app:
+
+1. QEMU (Quick Emulator) — GPL-2.0-or-later
+   - Invoked strictly out-of-process as a standalone external child binary
+     (`qemu-system-x86_64`, `qemu-system-aarch64`, `qemu-img`) via Node.js
+     `child_process.spawn`. No QEMU source code or static/dynamic libraries
+     are linked into the Electron application.
+   - Website: https://www.qemu.org
+
+2. swtpm & libtpms — BSD-3-Clause
+   - Software TPM 2.0 emulator invoked externally via child process over Unix
+     domain sockets to satisfy Windows 11 TPM 2.0 hardware requirements.
+   - Website: https://github.com/stefanberger/swtpm
+
+3. TianoCore EDK II / OVMF UEFI Firmware — BSD-2-Clause-Patent
+   - Open-source UEFI firmware (`edk2-x86_64-code.fd`, `edk2-aarch64-code.fd`,
+     and writable NVRAM variable templates) supplied alongside QEMU.
+   - Website: https://www.tianocore.org
+
+4. VirtIO Windows Guest Drivers (virtio-win) — BSD-3-Clause / Apache-2.0 / GPL-2.0
+   - Official signed paravirtualized drivers for Windows storage, networking,
+     display, and virtio-serial communication.
+   - Source: https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso
+
+5. Go Standard Library & Toolchain (mudassir-guest-agent.exe) — BSD-3-Clause
+   - Cross-compiled standalone Windows guest agent written using pure Go
+     standard library packages (`syscall`, `encoding/json`, `image/png`).
+   - Website: https://go.dev
+
+6. Electron, React, Vite, electron-builder — MIT License
+   - Desktop UI runtime, frontend framework, bundler, and macOS DMG packager.
+
+7. Microsoft Windows & Ubuntu Linux ISOs
+   - Operating system installation media remain subject to their respective
+     vendor licenses (Microsoft Software License Terms / Canonical Ubuntu License).

@@ -1,0 +1,10 @@
+node_modules/
+dist/
+dist-ui/
+.DS_Store
+.build-*
+resources/drivers/virtio-win.iso
+resources/MudassirTools.iso
+resources/Win11Unattend.iso
+website/
+*.log
