@@ -53,6 +53,7 @@ test('buildQemuArgs defaults Windows 11 to SATA/AHCI (ich9-ahci + ide-hd), booti
       supportsHvEnlightenments: true,
       supportsCoreAudio48k: true,
       supportsCoreAudioBuffer: true,
+      supportsCoreAudioTimerPeriod: true,
       supportsCocoaShowCursor: true,
       supportsSataAhci: true,
       supportsNvme: true
@@ -66,7 +67,7 @@ test('buildQemuArgs defaults Windows 11 to SATA/AHCI (ich9-ahci + ide-hd), booti
   assert.doesNotMatch(joined, /hv_relaxed/);
   assert.match(joined, /-device qemu-xhci,id=xhci -device usb-kbd,bus=xhci\.0 -device usb-tablet,bus=xhci\.0/);
   assert.doesNotMatch(joined, /-usbdevice/);
-  assert.match(joined, /-audiodev coreaudio,id=snd0,out\.channels=2,out\.frequency=48000,out\.buffer-count=4,out\.buffer-length=1024/);
+  assert.match(joined, /-audiodev coreaudio,id=snd0,out\.channels=2,out\.frequency=48000,out\.buffer-length=5000,out\.buffer-count=40,timer-period=5000/);
   assert.match(joined, /-machine q35 -m 8192 -smp 6/);
   assert.match(joined, /-device virtio-balloon-pci,free-page-reporting=on/);
   assert.match(joined, /if=pflash,format=raw,readonly=on,file=\/opt\/local\/share\/qemu\/edk2-x86_64-code\.fd/);

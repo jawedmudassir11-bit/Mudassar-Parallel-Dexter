@@ -149,6 +149,35 @@ export function drainHeldModifierKeysyms(heldSet) {
   return syms;
 }
 
+export function resolvePointerEventAction({
+  pointerLocked = false,
+  eventType = 'mousemove',
+  dx = 0,
+  dy = 0,
+  button = 0
+}) {
+  if (pointerLocked) {
+    const btnName = button === 2 ? 'right' : button === 1 ? 'middle' : 'left';
+    return {
+      suppressAbsoluteVnc: true,
+      sendRelMove: Boolean(dx !== 0 || dy !== 0),
+      dx: Math.round(Number(dx) || 0),
+      dy: Math.round(Number(dy) || 0),
+      relButtonKind:
+        eventType === 'mousedown' ? 'relmousedown' : eventType === 'mouseup' ? 'relmouseup' : null,
+      buttonName: btnName
+    };
+  }
+  return {
+    suppressAbsoluteVnc: false,
+    sendRelMove: false,
+    dx: 0,
+    dy: 0,
+    relButtonKind: null,
+    buttonName: null
+  };
+}
+
 const CMD_TO_CTRL_KEYS = new Set(['c', 'v', 'x', 'z', 'a', 'f', 's', 'y', 'r', 't', 'n', 'p']);
 
 /**

@@ -1,6 +1,6 @@
 {
   "name": "hyperdesk",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "HyperDesk — 100% Free & Open-Source macOS desktop virtualization powered by QEMU, Apple Hypervisor Framework (HVF), swtpm, and Go guest agent Coherence Mode.",
   "main": "electron/main.js",
   "author": "Mudassir",

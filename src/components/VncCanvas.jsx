@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   mapClientToFramebuffer,
-  applyRelativePointerDelta,
   computeCanvasCursorState,
   browserButtonsToRfbMask,
   drainHeldModifierKeysyms,
+  resolvePointerEventAction,
   translateKeyboardEvent
 } from '../utils/pointerMath';
 
@@ -196,39 +196,38 @@ export default function VncCanvas({
 
   const handleMouse = (e, overrideButtons) => {
     if (!interactive || !window.mudassirAPI || status !== 'running') return;
+    const isLocked = Boolean(
+      pointerLocked || (canvasRef.current && document.pointerLockElement === canvasRef.current)
+    );
+    const pointerPlan = resolvePointerEventAction({
+      pointerLocked: isLocked,
+      eventType: e.type,
+      dx: Number(e.movementX) || 0,
+      dy: Number(e.movementY) || 0,
+      button: e.button
+    });
+
+    // When Gaming Mouse (Pointer Lock) is active, suppress all absolute VNC pointer events
+    // and send only relative motion/button deltas.
+    if (pointerPlan.suppressAbsoluteVnc) {
+      if (pointerPlan.sendRelMove && window.mudassirAPI.vncSendRelativePointer) {
+        window.mudassirAPI.vncSendRelativePointer(vmId, pointerPlan.dx, pointerPlan.dy);
+      }
+      if (pointerPlan.relButtonKind && toolsConnected && window.mudassirAPI.coherenceSendInput) {
+        window.mudassirAPI.coherenceSendInput(vmId, {
+          kind: pointerPlan.relButtonKind,
+          x: 0,
+          y: 0,
+          button: pointerPlan.buttonName
+        });
+      }
+      return;
+    }
+
     const mask =
       overrideButtons !== undefined
         ? browserButtonsToRfbMask(overrideButtons)
         : browserButtonsToRfbMask(e.buttons);
-
-    if (pointerLocked && document.pointerLockElement === canvasRef.current) {
-      const dx = Number(e.movementX) || 0;
-      const dy = Number(e.movementY) || 0;
-      if (toolsConnected && window.mudassirAPI.vncSendRelativePointer && (dx !== 0 || dy !== 0)) {
-        window.mudassirAPI.vncSendRelativePointer(vmId, dx, dy);
-        if (overrideButtons !== undefined || e.type === 'mousedown' || e.type === 'mouseup') {
-          window.mudassirAPI.vncSendPointer(
-            vmId,
-            virtualPosRef.current.x,
-            virtualPosRef.current.y,
-            mask
-          );
-        }
-        return;
-      }
-      const nextPos = applyRelativePointerDelta({
-        x: virtualPosRef.current.x,
-        y: virtualPosRef.current.y,
-        dx,
-        dy,
-        fbWidth: resRef.current.width,
-        fbHeight: resRef.current.height
-      });
-      virtualPosRef.current = nextPos;
-      window.mudassirAPI.vncSendPointer(vmId, nextPos.x, nextPos.y, mask);
-      return;
-    }
-
     const mapped = mapPointer(e);
     if (mapped.insideContent !== insideContent) {
       setInsideContent(mapped.insideContent);
@@ -245,12 +244,20 @@ export default function VncCanvas({
   };
 
   const handleWheel = (e) => {
-    if (!interactive || !window.mudassirAPI?.vncSendWheel || status !== 'running' || !e.deltaY) return;
+    if (!interactive || !window.mudassirAPI || status !== 'running' || !e.deltaY) return;
     e.preventDefault();
-    if (pointerLocked) {
-      window.mudassirAPI.vncSendWheel(vmId, virtualPosRef.current.x, virtualPosRef.current.y, e.deltaY);
+    if (pointerLocked || (canvasRef.current && document.pointerLockElement === canvasRef.current)) {
+      if (toolsConnected && window.mudassirAPI.coherenceSendInput) {
+        window.mudassirAPI.coherenceSendInput(vmId, {
+          kind: 'wheel',
+          x: 0,
+          y: 0,
+          deltaY: Math.round(-e.deltaY)
+        });
+      }
       return;
     }
+    if (!window.mudassirAPI.vncSendWheel) return;
     const { x, y } = mapPointer(e);
     window.mudassirAPI.vncSendWheel(vmId, x, y, e.deltaY);
   };

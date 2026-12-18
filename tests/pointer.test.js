@@ -110,4 +110,36 @@ test('applyRelativePointerDelta accumulates and clamps Gaming Mouse movement and
   assert.equal(mappedCmdC.action, 'ctrl-combo');
   assert.equal(mappedCmdC.keysym, 'c'.codePointAt(0));
   assert.equal(mappedCmdC.ctrlKeysym, 0xffe3);
+
+  const lockedMove = pointerMath.resolvePointerEventAction({
+    pointerLocked: true,
+    eventType: 'mousemove',
+    dx: 14,
+    dy: -9,
+    button: 0
+  });
+  assert.equal(lockedMove.suppressAbsoluteVnc, true);
+  assert.equal(lockedMove.sendRelMove, true);
+  assert.equal(lockedMove.dx, 14);
+  assert.equal(lockedMove.dy, -9);
+
+  const lockedDown = pointerMath.resolvePointerEventAction({
+    pointerLocked: true,
+    eventType: 'mousedown',
+    dx: 0,
+    dy: 0,
+    button: 2
+  });
+  assert.equal(lockedDown.suppressAbsoluteVnc, true);
+  assert.equal(lockedDown.sendRelMove, false);
+  assert.equal(lockedDown.relButtonKind, 'relmousedown');
+  assert.equal(lockedDown.buttonName, 'right');
+
+  const unlockedMove = pointerMath.resolvePointerEventAction({
+    pointerLocked: false,
+    eventType: 'mousemove',
+    dx: 10,
+    dy: 10
+  });
+  assert.equal(unlockedMove.suppressAbsoluteVnc, false);
 });

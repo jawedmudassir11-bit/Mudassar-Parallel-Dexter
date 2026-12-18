@@ -490,6 +490,7 @@ function probeQemuCapabilities(qemuBinary, opts = {}) {
       supportsHvEnlightenments: false,
       supportsCoreAudio48k: false,
       supportsCoreAudioBuffer: false,
+      supportsCoreAudioTimerPeriod: false,
       supportsCocoaShowCursor: false,
       supportsSataAhci: true,
       supportsNvme: true
@@ -508,7 +509,13 @@ function probeQemuCapabilities(qemuBinary, opts = {}) {
     supportsCoreAudio48k &&
     probeQemuDryRun(qemuBinary, [
       '-audiodev',
-      'coreaudio,id=snd0,out.channels=2,out.frequency=48000,out.buffer-count=4,out.buffer-length=1024'
+      'coreaudio,id=snd0,out.channels=2,out.frequency=48000,out.buffer-length=5000,out.buffer-count=40'
+    ]);
+  const supportsCoreAudioTimerPeriod =
+    supportsCoreAudio48k &&
+    probeQemuDryRun(qemuBinary, [
+      '-audiodev',
+      'coreaudio,id=snd0,timer-period=5000'
     ]);
 
   const caps = {
@@ -533,6 +540,7 @@ function probeQemuCapabilities(qemuBinary, opts = {}) {
       !isArmBinary && probeQemuHvfCpu(qemuBinary, 'host,hv_relaxed,hv_spinlocks=0x1fff,hv_vapic,hv_time'),
     supportsCoreAudio48k,
     supportsCoreAudioBuffer,
+    supportsCoreAudioTimerPeriod,
     supportsCocoaShowCursor: probeQemuHelpPattern(qemuBinary, /show-cursor=on\|off/)
   };
 
@@ -708,14 +716,17 @@ function buildQemuArgs(vm, opts = {}) {
     args.push('-device', `${isArm ? 'tpm-tis-device' : 'tpm-tis'},tpmdev=tpm0`);
   }
 
-  // 5. Native macOS CoreAudio (probed 48 kHz + buffer options, with mute toggle) & xHCI USB keyboard/tablet
+  // 5. Native macOS CoreAudio (probed 48 kHz + microsecond buffer sizing + timer-period, with mute toggle) & xHCI USB keyboard/tablet
   if (opts.audioEnabled !== false && vm.audioDisabled !== true) {
     const audioOpts = ['coreaudio', 'id=snd0'];
     if (caps.supportsCoreAudio48k) {
       audioOpts.push('out.channels=2', 'out.frequency=48000');
     }
     if (caps.supportsCoreAudioBuffer) {
-      audioOpts.push('out.buffer-count=4', 'out.buffer-length=1024');
+      audioOpts.push('out.buffer-length=5000', 'out.buffer-count=40');
+    }
+    if (caps.supportsCoreAudioTimerPeriod) {
+      audioOpts.push('timer-period=5000');
     }
     args.push('-audiodev', audioOpts.join(','));
     args.push('-device', 'ich9-intel-hda');

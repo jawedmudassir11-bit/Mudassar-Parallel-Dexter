@@ -287,6 +287,25 @@ func clampCoord(v int) uintptr {
 	return uintptr(v)
 }
 
+func mouseButtonFlag(button string, down bool) uint32 {
+	if button == "right" {
+		if down {
+			return 0x0008 // MOUSEEVENTF_RIGHTDOWN
+		}
+		return 0x0010 // MOUSEEVENTF_RIGHTUP
+	}
+	if button == "middle" {
+		if down {
+			return 0x0020 // MOUSEEVENTF_MIDDLEDOWN
+		}
+		return 0x0040 // MOUSEEVENTF_MIDDLEUP
+	}
+	if down {
+		return 0x0002 // MOUSEEVENTF_LEFTDOWN
+	}
+	return 0x0004 // MOUSEEVENTF_LEFTUP
+}
+
 func InjectInputEvent(ev InputEvent) {
 	switch ev.Kind {
 	case "mousemove":
@@ -294,29 +313,12 @@ func InjectInputEvent(ev InputEvent) {
 	case "relmousemove":
 		in := mouseInput{Type: 0, Dx: int32(ev.X), Dy: int32(ev.Y), DwFlags: 0x0001}
 		_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	case "relmousedown", "relmouseup":
+		in := mouseInput{Type: 0, DwFlags: mouseButtonFlag(ev.Button, ev.Kind == "relmousedown")}
+		_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
 	case "mousedown", "mouseup":
 		_, _, _ = procSetCursorPos.Call(clampCoord(ev.X), clampCoord(ev.Y))
-		var flag uint32
-		if ev.Button == "right" {
-			if ev.Kind == "mousedown" {
-				flag = 0x0008 // MOUSEEVENTF_RIGHTDOWN
-			} else {
-				flag = 0x0010 // MOUSEEVENTF_RIGHTUP
-			}
-		} else if ev.Button == "middle" {
-			if ev.Kind == "mousedown" {
-				flag = 0x0020 // MOUSEEVENTF_MIDDLEDOWN
-			} else {
-				flag = 0x0040 // MOUSEEVENTF_MIDDLEUP
-			}
-		} else {
-			if ev.Kind == "mousedown" {
-				flag = 0x0002 // MOUSEEVENTF_LEFTDOWN
-			} else {
-				flag = 0x0004 // MOUSEEVENTF_LEFTUP
-			}
-		}
-		in := mouseInput{Type: 0, DwFlags: flag}
+		in := mouseInput{Type: 0, DwFlags: mouseButtonFlag(ev.Button, ev.Kind == "mousedown")}
 		_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
 	case "wheel":
 		in := mouseInput{Type: 0, MouseData: uint32(ev.DeltaY), DwFlags: 0x0800}
