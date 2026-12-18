@@ -30,6 +30,8 @@ const apiObject = {
   checkEngine: () => ipcRenderer.invoke('env:checkEngine'),
   checkDeps: () => ipcRenderer.invoke('deps:check'),
   installDeps: () => ipcRenderer.invoke('deps:install'),
+  cancelDepsInstall: () => ipcRenderer.invoke('deps:cancelInstall'),
+  pickVirtioIso: () => ipcRenderer.invoke('deps:pickVirtioIso'),
   downloadVirtioIso: () => ipcRenderer.invoke('env:downloadVirtio'),
   buildToolsIso: () => ipcRenderer.invoke('env:buildToolsIso'),
 

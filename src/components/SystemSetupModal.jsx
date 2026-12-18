@@ -5,6 +5,7 @@ export default function SystemSetupModal({ deps, onDepsUpdated, onClose, allowDi
   const [installing, setInstalling] = useState(false);
   const [launchedTerminal, setLaunchedTerminal] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [importingIso, setImportingIso] = useState(false);
   const [showLogs, setShowLogs] = useState(true);
   const [logs, setLogs] = useState('');
   const [progress, setProgress] = useState(null);
@@ -14,7 +15,8 @@ export default function SystemSetupModal({ deps, onDepsUpdated, onClose, allowDi
 
   useEffect(() => {
     const unsubLog = window.mudassirAPI.onDepsInstallLog?.((line) => {
-      setLogs((prev) => (prev + String(line)).slice(-12000));
+      const normalized = String(line).endsWith('\n') ? String(line) : `${line}\n`;
+      setLogs((prev) => (prev + normalized).slice(-12000));
     });
     const unsubProg = window.mudassirAPI.onDownloadProgress?.((p) => {
       if (p && typeof p.percent === 'number') setProgress(p);
@@ -31,7 +33,13 @@ export default function SystemSetupModal({ deps, onDepsUpdated, onClose, allowDi
     }
   }, [logs]);
 
-  // Poll deps:check every 3 seconds when Terminal install was launched or while installing
+  useEffect(() => {
+    if (deps?.allReady) {
+      setProgress(null);
+    }
+  }, [deps?.allReady]);
+
+  // Poll deps:check every 3 seconds when Terminal install was launched
   useEffect(() => {
     if (!launchedTerminal || deps?.allReady) return undefined;
     const timer = setInterval(async () => {
@@ -61,30 +69,70 @@ export default function SystemSetupModal({ deps, onDepsUpdated, onClose, allowDi
   const handleInstall = async () => {
     setInstalling(true);
     setErrMsg('');
+    setProgress(null);
     setShowLogs(true);
-    setLogs((prev) => prev || 'Starting HyperDesk component installer...\n');
+    setLogs((prev) => (prev ? `${prev}\n` : '') + 'Starting HyperDesk component installer...\n');
     try {
       const res = await window.mudassirAPI.installDeps();
       if (res?.launchedTerminal) {
         setLaunchedTerminal(true);
-        setLogs((prev) => `${prev}\nOpened macOS Terminal — complete Homebrew/QEMU setup there. HyperDesk is polling every 3s...\n`);
+        setLogs(
+          (prev) =>
+            `${prev}Opened macOS Terminal — complete setup there. HyperDesk is polling every 3s...\n`
+        );
       }
       if (res?.deps) {
         onDepsUpdated?.(res.deps);
       }
     } catch (e) {
-      setErrMsg(e.message || 'Installation failed');
+      const msg = e.message || 'Installation failed';
+      setErrMsg(msg);
+      setLogs((prev) => `${prev}ERROR: ${msg}\n`);
     } finally {
       setInstalling(false);
     }
   };
 
+  const handleCancel = async () => {
+    try {
+      await window.mudassirAPI.cancelDepsInstall?.();
+    } catch {
+      // ignore
+    }
+  };
+
+  const handlePickLocalIso = async () => {
+    setImportingIso(true);
+    setErrMsg('');
+    try {
+      const res = await window.mudassirAPI.pickVirtioIso?.();
+      if (res?.deps) {
+        onDepsUpdated?.(res.deps);
+      }
+    } catch (e) {
+      const msg = e.message || 'Could not import selected ISO';
+      setErrMsg(msg);
+      setLogs((prev) => `${prev}ERROR: ${msg}\n`);
+    } finally {
+      setImportingIso(false);
+    }
+  };
+
+  const fallbackVirtioCmd =
+    'mkdir -p "$HOME/Library/Application Support/HyperDesk/drivers" && ' +
+    'curl -fSL --http1.1 --retry 3 "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso" ' +
+    '-o "$HOME/Library/Application Support/HyperDesk/drivers/virtio-win.iso.part" && ' +
+    'mv "$HOME/Library/Application Support/HyperDesk/drivers/virtio-win.iso.part" "$HOME/Library/Application Support/HyperDesk/drivers/virtio-win.iso"';
+
   const manualCommand =
-    deps?.packageManager === 'port'
-      ? 'sudo port install qemu swtpm go'
+    deps?.manualCommand ||
+    (!deps?.virtioIso
+      ? fallbackVirtioCmd
+      : deps?.packageManager === 'port'
+      ? 'sudo port install qemu swtpm'
       : deps?.brew
       ? 'brew install qemu swtpm'
-      : '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" && brew install qemu swtpm';
+      : '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" && brew install qemu swtpm');
 
   const handleCopyManual = async () => {
     await window.mudassirAPI.copyText(manualCommand);
@@ -110,7 +158,7 @@ export default function SystemSetupModal({ deps, onDepsUpdated, onClose, allowDi
     },
     {
       label: 'VirtIO Windows Drivers Pack',
-      detail: deps?.virtioIso || 'virtio-win.iso (~837 MB) will be downloaded automatically',
+      detail: deps?.virtioIso || 'virtio-win.iso (~700-840 MB) — auto-download or browse local ISO',
       ok: Boolean(deps?.virtioIso)
     }
   ];
@@ -119,7 +167,7 @@ export default function SystemSetupModal({ deps, onDepsUpdated, onClose, allowDi
 
   return (
     <div className="modal-backdrop">
-      <div className="modal-panel" style={{ maxWidth: 620, padding: '22px 26px' }}>
+      <div className="modal-panel" style={{ maxWidth: 640, padding: '22px 26px' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 14 }}>
           <BrandLogo size={42} />
           <div style={{ flex: 1 }}>
@@ -159,7 +207,14 @@ export default function SystemSetupModal({ deps, onDepsUpdated, onClose, allowDi
                   {it.detail}
                 </div>
               </div>
-              <span className={`pill ${it.ok ? 'pill-green' : 'pill-amber'}`} style={{ background: it.ok ? undefined : 'rgba(255, 69, 58, 0.16)', color: it.ok ? undefined : '#ff6961', borderColor: it.ok ? undefined : 'rgba(255, 69, 58, 0.38)' }}>
+              <span
+                className={`pill ${it.ok ? 'pill-green' : 'pill-amber'}`}
+                style={{
+                  background: it.ok ? undefined : 'rgba(255, 69, 58, 0.16)',
+                  color: it.ok ? undefined : '#ff6961',
+                  borderColor: it.ok ? undefined : 'rgba(255, 69, 58, 0.38)'
+                }}
+              >
                 {it.ok ? 'READY' : 'MISSING'}
               </span>
             </div>
@@ -170,10 +225,21 @@ export default function SystemSetupModal({ deps, onDepsUpdated, onClose, allowDi
           <div style={{ marginBottom: 12 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, marginBottom: 4 }}>
               <span>Downloading VirtIO Drivers...</span>
-              <span className="tabular">{progress.percent}% ({progress.downloadedMB} / {progress.totalMB} MB)</span>
+              <span className="tabular">
+                {progress.percent}%
+                {progress.totalMB > 0 ? ` (${progress.downloadedMB} / ${progress.totalMB} MB)` : ''}
+                {progress.speedMBps > 0 ? ` • ${progress.speedMBps} MB/s` : ''}
+              </span>
             </div>
             <div style={{ height: 6, borderRadius: 999, background: 'rgba(255,255,255,0.12)', overflow: 'hidden' }}>
-              <div style={{ width: `${progress.percent}%`, height: '100%', background: 'var(--accent-blue)' }} />
+              <div
+                style={{
+                  width: `${Math.max(2, progress.percent)}%`,
+                  height: '100%',
+                  background: 'var(--accent-blue)',
+                  transition: 'width 200ms ease'
+                }}
+              />
             </div>
           </div>
         )}
@@ -203,7 +269,7 @@ export default function SystemSetupModal({ deps, onDepsUpdated, onClose, allowDi
                 whiteSpace: 'pre-wrap'
               }}
             >
-              {logs || 'Click "Install Missing Components" to automatically install QEMU, swtpm, and VirtIO drivers.'}
+              {logs || 'Click "Install Missing Components" to download & install missing dependencies.'}
             </pre>
           )}
         </div>
@@ -215,16 +281,26 @@ export default function SystemSetupModal({ deps, onDepsUpdated, onClose, allowDi
         )}
 
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <button className="btn btn-sm" onClick={handleCopyManual}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button className="btn btn-sm" onClick={handleCopyManual} title={manualCommand}>
               {copied ? '✓ Copied Command' : 'Copy Manual Command'}
             </button>
+            {!deps?.virtioIso && (
+              <button className="btn btn-sm" onClick={handlePickLocalIso} disabled={importingIso || installing}>
+                {importingIso ? 'Importing...' : 'Locate ISO...'}
+              </button>
+            )}
             <button className="btn btn-sm" onClick={handleRecheck} disabled={checking}>
               {checking ? 'Checking...' : 'Retry / Re-check'}
             </button>
           </div>
 
           <div style={{ display: 'flex', gap: 8 }}>
+            {installing && (
+              <button className="btn btn-sm" onClick={handleCancel}>
+                Cancel
+              </button>
+            )}
             {(ready || allowDismiss) && (
               <button className="btn btn-sm" onClick={onClose}>
                 {ready ? 'Continue to HyperDesk' : 'Later'}
@@ -232,7 +308,11 @@ export default function SystemSetupModal({ deps, onDepsUpdated, onClose, allowDi
             )}
             {!ready && (
               <button className="btn btn-sm btn-primary" onClick={handleInstall} disabled={installing}>
-                {installing ? 'Installing Components...' : launchedTerminal ? 'Waiting for Terminal...' : 'Install Missing Components'}
+                {installing
+                  ? 'Installing Components...'
+                  : launchedTerminal
+                  ? 'Waiting for Terminal...'
+                  : 'Install Missing Components'}
               </button>
             )}
           </div>

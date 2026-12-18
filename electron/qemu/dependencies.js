@@ -2,6 +2,7 @@ const fs = require('fs');
 const os = require('os');
 const dns = require('dns');
 const path = require('path');
+const http = require('http');
 const https = require('https');
 const { spawn } = require('child_process');
 
@@ -24,6 +25,16 @@ const EDK2_SHARE_DIRS = [
 
 const VIRTIO_DOWNLOAD_URL =
   'https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso';
+
+const MIN_VIRTIO_ISO_BYTES = 50 * 1024 * 1024; // 50 MB minimum; valid virtio-win.iso is ~700-850 MB
+const MAX_VIRTIO_ISO_BYTES = 2 * 1024 ** 3; // 2 GB upper sanity cap to catch accidental 9 GB Windows ISOs
+const DOWNLOAD_IDLE_TIMEOUT_MS = 30000;
+
+function appendLog(onLog, msg) {
+  if (!onLog || msg == null) return;
+  const text = String(msg);
+  onLog(text.endsWith('\n') ? text : `${text}\n`);
+}
 
 function getEnrichedPath(basePath = process.env.PATH || '') {
   const existing = basePath.split(':').filter(Boolean);
@@ -49,11 +60,12 @@ function resolveBinary(name) {
   return null;
 }
 
-function findFirstExisting(pathsList) {
+function findFirstExisting(pathsList, minBytes = 1) {
   for (const p of pathsList) {
     if (!p) continue;
     try {
-      if (fs.statSync(p).isFile()) return p;
+      const stat = fs.statSync(p);
+      if (stat.isFile() && stat.size >= minBytes) return p;
     } catch {
       // continue
     }
@@ -99,14 +111,50 @@ function getAppSupportVirtioPath() {
 
 function resolveVirtioIsoPath() {
   const preferred = getAppSupportVirtioPath();
-  if (findFirstExisting([preferred])) return preferred;
+  if (findFirstExisting([preferred], MIN_VIRTIO_ISO_BYTES)) return preferred;
 
   const appRoot = path.resolve(__dirname, '..', '..');
-  const bundled = findFirstExisting([
-    process.resourcesPath ? path.join(process.resourcesPath, 'drivers', 'virtio-win.iso') : null,
-    path.join(appRoot, 'resources', 'drivers', 'virtio-win.iso')
-  ]);
+  const bundled = findFirstExisting(
+    [
+      process.resourcesPath ? path.join(process.resourcesPath, 'drivers', 'virtio-win.iso') : null,
+      path.join(appRoot, 'resources', 'drivers', 'virtio-win.iso')
+    ],
+    MIN_VIRTIO_ISO_BYTES
+  );
   return bundled || null;
+}
+
+function buildManualInstallCommand(deps) {
+  const commands = [];
+  const needQemuOrSwtpm = !deps?.qemu || !deps?.qemuImg || !deps?.swtpm || !deps?.uefiFirmware;
+
+  if (needQemuOrSwtpm) {
+    if (deps?.port && !deps?.brew) {
+      commands.push('sudo port install qemu swtpm');
+    } else if (deps?.brew) {
+      commands.push('brew install qemu swtpm');
+    } else {
+      commands.push(
+        '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" && ' +
+          '(test -x /opt/homebrew/bin/brew && eval "$(/opt/homebrew/bin/brew shellenv)" || eval "$(/usr/local/bin/brew shellenv)") && ' +
+          'brew install qemu swtpm'
+      );
+    }
+  }
+
+  if (!deps?.virtioIso) {
+    const destDir = '"$HOME/Library/Application Support/HyperDesk/drivers"';
+    const partFile = '"$HOME/Library/Application Support/HyperDesk/drivers/virtio-win.iso.part"';
+    const finalFile = '"$HOME/Library/Application Support/HyperDesk/drivers/virtio-win.iso"';
+    commands.push(
+      `mkdir -p ${destDir} && curl -fSL --http1.1 --retry 3 "${VIRTIO_DOWNLOAD_URL}" -o ${partFile} && mv ${partFile} ${finalFile}`
+    );
+  }
+
+  if (commands.length === 0) {
+    return deps?.packageManager === 'port' ? 'sudo port upgrade qemu swtpm' : 'brew upgrade qemu swtpm';
+  }
+  return commands.join(' && ');
 }
 
 function checkDependencies() {
@@ -130,8 +178,7 @@ function checkDependencies() {
   const virtioIso = resolveVirtioIsoPath();
 
   const allReady = Boolean(qemu && qemuImg && swtpm && uefiFirmware && virtioIso);
-
-  return {
+  const summary = {
     arch,
     brew,
     port,
@@ -147,96 +194,387 @@ function checkDependencies() {
     virtioTargetPath: getAppSupportVirtioPath(),
     allReady
   };
+  summary.manualCommand = buildManualInstallCommand(summary);
+  return summary;
 }
 
 async function checkInternetConnectivity() {
-  try {
-    await dns.promises.lookup('formulae.brew.sh');
-    return true;
-  } catch {
+  for (const host of ['fedorapeople.org', 'github.com', 'formulae.brew.sh']) {
     try {
-      await dns.promises.lookup('github.com');
+      await dns.promises.lookup(host);
       return true;
     } catch {
-      return false;
+      // try next host
     }
+  }
+  return false;
+}
+
+function unlinkQuietly(filePath) {
+  try {
+    if (filePath && fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  } catch {
+    // ignore cleanup failures
   }
 }
 
-function downloadFileWithProgress(url, destPath, onProgress, onLog, maxRedirects = 6) {
+function verifyDownloadedSize(filePath, minBytes = MIN_VIRTIO_ISO_BYTES) {
+  const stat = fs.statSync(filePath);
+  if (!stat.isFile() || stat.size < minBytes) {
+    throw new Error(
+      `Downloaded file is incomplete (${Math.round(stat.size / 1024)} KB, expected >= ${Math.round(
+        minBytes / 1024 ** 2
+      )} MB).`
+    );
+  }
+}
+
+let isInstalling = false;
+let activeCancelFn = null;
+
+function downloadViaNodeHttp(url, destPath, onProgress, onLog, options = {}) {
+  const {
+    maxRedirects = 10,
+    minBytes = MIN_VIRTIO_ISO_BYTES,
+    idleTimeoutMs = DOWNLOAD_IDLE_TIMEOUT_MS,
+    registerCancel
+  } = options;
+
   return new Promise((resolve, reject) => {
     fs.mkdirSync(path.dirname(destPath), { recursive: true });
     const tmpPath = `${destPath}.part`;
+    unlinkQuietly(tmpPath);
+
+    let settled = false;
+    let activeReq = null;
+    let activeFile = null;
+    let cancelled = false;
+
+    const cleanupPartial = () => {
+      try {
+        activeFile?.destroy?.();
+      } catch {}
+      unlinkQuietly(tmpPath);
+    };
+
+    const rejectOnce = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanupPartial();
+      reject(err instanceof Error ? err : new Error(String(err)));
+    };
+
+    const resolveOnce = (result) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+
+    registerCancel?.(() => {
+      cancelled = true;
+      try {
+        activeReq?.destroy?.(new Error('Download cancelled by user.'));
+      } catch {}
+      rejectOnce(new Error('Download cancelled by user.'));
+    });
 
     const requestUrl = (currentUrl, remaining) => {
-      const req = https.get(
-        currentUrl,
-        { headers: { 'User-Agent': 'HyperDesk-Installer/1.0' } },
-        (res) => {
-          if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-            if (remaining <= 0) {
-              return reject(new Error('Too many redirects downloading VirtIO ISO'));
+      if (cancelled || settled) return;
+      try {
+        const parsed = new URL(currentUrl);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          return rejectOnce(new Error(`Unsupported URL protocol: ${parsed.protocol}`));
+        }
+        const transport = parsed.protocol === 'http:' ? http : https;
+
+        const req = transport.get(
+          currentUrl,
+          {
+            headers: {
+              'User-Agent': 'HyperDesk-Installer/1.0',
+              Accept: '*/*'
             }
-            const nextUrl = new URL(res.headers.location, currentUrl).toString();
-            res.resume();
-            return requestUrl(nextUrl, remaining - 1);
-          }
+          },
+          (res) => {
+            if (cancelled || settled) {
+              res.resume();
+              return;
+            }
 
-          if (res.statusCode !== 200) {
-            res.resume();
-            return reject(new Error(`VirtIO ISO download failed: HTTP ${res.statusCode}`));
-          }
+            if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+              if (remaining <= 0) {
+                res.resume();
+                return rejectOnce(new Error('Too many redirects while downloading VirtIO ISO.'));
+              }
+              let nextUrl;
+              try {
+                nextUrl = new URL(res.headers.location, currentUrl).toString();
+              } catch (err) {
+                res.resume();
+                return rejectOnce(err);
+              }
+              res.resume();
+              return requestUrl(nextUrl, remaining - 1);
+            }
 
-          const total = parseInt(res.headers['content-length'] || '0', 10);
-          let received = 0;
-          let lastPct = -1;
-          const file = fs.createWriteStream(tmpPath);
+            if (res.statusCode !== 200) {
+              res.resume();
+              return rejectOnce(new Error(`VirtIO ISO download failed: HTTP ${res.statusCode}`));
+            }
 
-          res.on('data', (chunk) => {
-            received += chunk.length;
+            const total = parseInt(res.headers['content-length'] || '0', 10);
+            const totalMB = total > 0 ? Math.round((total / 1024 ** 2) * 10) / 10 : 0;
             if (total > 0) {
-              const pct = Math.min(100, Math.round((received / total) * 100));
-              if (pct !== lastPct) {
-                lastPct = pct;
+              appendLog(onLog, `Connected (${totalMB} MB). Streaming VirtIO drivers...`);
+            } else {
+              appendLog(onLog, 'Connected. Streaming VirtIO drivers...');
+            }
+
+            let received = 0;
+            let lastLogPct = -1;
+            let lastEmitMs = 0;
+            const startedAt = Date.now();
+            const file = fs.createWriteStream(tmpPath);
+            activeFile = file;
+
+            onProgress?.({
+              percent: 0,
+              downloadedMB: 0,
+              totalMB,
+              speedMBps: 0
+            });
+
+            res.on('data', (chunk) => {
+              if (cancelled || settled) return;
+              received += chunk.length;
+              const now = Date.now();
+              const elapsedSec = Math.max(0.2, (now - startedAt) / 1000);
+              const speedMBps = Math.round(((received / 1024 ** 2) / elapsedSec) * 10) / 10;
+              const downloadedMB = Math.round((received / 1024 ** 2) * 10) / 10;
+              const pct = total > 0 ? Math.min(100, Math.round((received / total) * 100)) : 0;
+
+              if (now - lastEmitMs >= 250 || pct === 100) {
+                lastEmitMs = now;
                 onProgress?.({
                   percent: pct,
-                  downloadedMB: Math.round((received / 1024 ** 2) * 10) / 10,
-                  totalMB: Math.round((total / 1024 ** 2) * 10) / 10
+                  downloadedMB,
+                  totalMB,
+                  speedMBps
                 });
-                if (pct % 10 === 0) {
-                  onLog?.(`Downloading virtio-win.iso... ${pct}% (${Math.round(received / 1024 ** 2)} MB / ${Math.round(total / 1024 ** 2)} MB)`);
-                }
               }
-            }
-          });
 
-          res.pipe(file);
-          file.on('finish', () => {
-            file.close(() => {
-              try {
-                fs.renameSync(tmpPath, destPath);
-                resolve(destPath);
-              } catch (err) {
-                reject(err);
+              if (total > 0 && pct >= lastLogPct + 5) {
+                lastLogPct = Math.floor(pct / 5) * 5;
+                appendLog(
+                  onLog,
+                  `Downloading virtio-win.iso... ${lastLogPct}% (${downloadedMB} / ${totalMB} MB • ${speedMBps} MB/s)`
+                );
               }
             });
-          });
-          file.on('error', (err) => {
-            try {
-              if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
-            } catch {}
-            reject(err);
-          });
-        }
-      );
-      req.on('error', reject);
+
+            res.on('error', rejectOnce);
+            file.on('error', rejectOnce);
+            file.on('finish', () => {
+              file.close(() => {
+                if (cancelled || settled) return;
+                try {
+                  verifyDownloadedSize(tmpPath, minBytes);
+                  fs.renameSync(tmpPath, destPath);
+                  onProgress?.({ percent: 100, downloadedMB: totalMB, totalMB, speedMBps: 0 });
+                  resolveOnce(destPath);
+                } catch (err) {
+                  rejectOnce(err);
+                }
+              });
+            });
+
+            res.pipe(file);
+          }
+        );
+
+        activeReq = req;
+        req.setTimeout(idleTimeoutMs, () => {
+          req.destroy(new Error(`Download stalled for ${Math.round(idleTimeoutMs / 1000)}s.`));
+        });
+        req.on('error', rejectOnce);
+      } catch (err) {
+        rejectOnce(err);
+      }
     };
 
     requestUrl(url, maxRedirects);
   });
 }
 
-let isInstalling = false;
+function downloadViaCurlFallback(url, destPath, onProgress, onLog, options = {}) {
+  const { minBytes = MIN_VIRTIO_ISO_BYTES, registerCancel } = options;
+
+  return new Promise((resolve, reject) => {
+    fs.mkdirSync(path.dirname(destPath), { recursive: true });
+    const tmpPath = `${destPath}.part`;
+    unlinkQuietly(tmpPath);
+
+    let cancelled = false;
+    const child = spawn(
+      '/usr/bin/curl',
+      [
+        '-fSL',
+        '-L',
+        '--http1.1',
+        '--connect-timeout',
+        '20',
+        '--speed-time',
+        '30',
+        '--speed-limit',
+        '1024',
+        '--retry',
+        '2',
+        '--progress-bar',
+        url,
+        '-o',
+        tmpPath
+      ],
+      { stdio: ['ignore', 'pipe', 'pipe'] }
+    );
+
+    registerCancel?.(() => {
+      cancelled = true;
+      try {
+        child.kill('SIGTERM');
+      } catch {}
+    });
+
+    let lastPct = -1;
+    let errTail = '';
+    child.stderr.on('data', (chunk) => {
+      const str = chunk.toString();
+      errTail = (errTail + str).slice(-1200);
+      const matches = [...str.matchAll(/(\d{1,3}(?:\.\d+)?)%/g)];
+      if (matches.length > 0) {
+        const pct = Math.min(100, Math.round(parseFloat(matches[matches.length - 1][1])));
+        if (pct !== lastPct) {
+          lastPct = pct;
+          onProgress?.({ percent: pct, downloadedMB: 0, totalMB: 0, speedMBps: 0 });
+          if (pct % 10 === 0) {
+            appendLog(onLog, `curl fallback progress: ${pct}%`);
+          }
+        }
+      }
+    });
+
+    child.on('error', (err) => {
+      unlinkQuietly(tmpPath);
+      reject(err);
+    });
+
+    child.on('exit', (code) => {
+      if (cancelled) {
+        unlinkQuietly(tmpPath);
+        return reject(new Error('Download cancelled by user.'));
+      }
+      if (code !== 0) {
+        unlinkQuietly(tmpPath);
+        return reject(new Error(`curl download failed (exit ${code}): ${errTail.trim().split('\n').pop() || 'network error'}`));
+      }
+      try {
+        verifyDownloadedSize(tmpPath, minBytes);
+        fs.renameSync(tmpPath, destPath);
+        onProgress?.({ percent: 100, downloadedMB: 0, totalMB: 0, speedMBps: 0 });
+        resolve(destPath);
+      } catch (err) {
+        unlinkQuietly(tmpPath);
+        reject(err);
+      }
+    });
+  });
+}
+
+async function downloadFileWithProgress(url, destPath, onProgress, onLog, options = {}) {
+  const opts = typeof options === 'number' ? { maxRedirects: options } : options;
+  let userCancelled = false;
+
+  const trackCancel = (fn) => {
+    activeCancelFn = () => {
+      userCancelled = true;
+      fn?.();
+    };
+  };
+
+  try {
+    return await downloadViaNodeHttp(url, destPath, onProgress, onLog, {
+      ...opts,
+      registerCancel: trackCancel
+    });
+  } catch (err) {
+    if (userCancelled) throw err;
+    appendLog(onLog, `Direct HTTP download hit an issue (${err.message}). Retrying with curl HTTP/1.1 fallback...`);
+    return await downloadViaCurlFallback(url, destPath, onProgress, onLog, {
+      ...opts,
+      registerCancel: trackCancel
+    });
+  } finally {
+    activeCancelFn = null;
+  }
+}
+
+async function downloadVirtioIso({ targetPath = getAppSupportVirtioPath(), url = VIRTIO_DOWNLOAD_URL, onProgress, onLog, options } = {}) {
+  if (isInstalling && options?.allowConcurrent !== true) {
+    throw new Error('A component download is already in progress.');
+  }
+  const ownLock = !isInstalling;
+  if (ownLock) isInstalling = true;
+  try {
+    appendLog(onLog, `Downloading VirtIO Windows drivers to ${targetPath}...`);
+    const saved = await downloadFileWithProgress(url, targetPath, onProgress, onLog, options);
+    appendLog(onLog, 'virtio-win.iso downloaded and verified successfully.');
+    return { path: saved, deps: checkDependencies() };
+  } finally {
+    if (ownLock) isInstalling = false;
+  }
+}
+
+function installVirtioFromLocalFile(sourcePath, { targetPath = getAppSupportVirtioPath(), onLog } = {}) {
+  if (!sourcePath || !fs.existsSync(sourcePath)) {
+    throw new Error('Selected ISO file does not exist.');
+  }
+  const stat = fs.statSync(sourcePath);
+  if (!stat.isFile()) {
+    throw new Error('Selected path is not a file.');
+  }
+  if (stat.size < MIN_VIRTIO_ISO_BYTES) {
+    throw new Error(
+      `Selected file is too small (${Math.round(stat.size / 1024 ** 2)} MB) to be virtio-win.iso (~700-837 MB).`
+    );
+  }
+  if (stat.size > MAX_VIRTIO_ISO_BYTES) {
+    throw new Error(
+      'Selected ISO is over 2 GB — that looks like a Windows installer ISO rather than virtio-win.iso.'
+    );
+  }
+
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  if (path.resolve(sourcePath) !== path.resolve(targetPath)) {
+    const tmpPath = `${targetPath}.part`;
+    unlinkQuietly(tmpPath);
+    try {
+      fs.copyFileSync(sourcePath, tmpPath);
+      fs.renameSync(tmpPath, targetPath);
+    } catch (err) {
+      unlinkQuietly(tmpPath);
+      throw err;
+    }
+  }
+  appendLog(onLog, `Imported local VirtIO drivers ISO into ${targetPath}.`);
+  return { path: targetPath, deps: checkDependencies() };
+}
+
+function cancelDependencyInstall() {
+  if (activeCancelFn) {
+    activeCancelFn();
+    return true;
+  }
+  return false;
+}
 
 async function installMissingDependencies({ onLog, onProgress } = {}) {
   if (isInstalling) {
@@ -246,28 +584,28 @@ async function installMissingDependencies({ onLog, onProgress } = {}) {
   try {
     const initial = checkDependencies();
     if (initial.allReady) {
-      onLog?.('All HyperDesk dependencies (QEMU, swtpm, UEFI firmware, VirtIO ISO) are ready.');
+      appendLog(onLog, 'All HyperDesk dependencies (QEMU, swtpm, UEFI firmware, VirtIO ISO) are ready.');
       return { ok: true, launchedTerminal: false, deps: initial };
     }
 
     const online = await checkInternetConnectivity();
     if (!online) {
-      throw new Error('No internet connection detected. Connect to Wi-Fi/Ethernet and retry.');
+      throw new Error('No internet connection detected. Connect to Wi-Fi/Ethernet and retry (or select a local virtio-win.iso).');
     }
 
-    // 1. Download virtio-win.iso with live percentage progress if missing
+    // 1. Download virtio-win.iso with live progress & curl fallback if missing
     if (!initial.virtioIso) {
       const targetVirtio = getAppSupportVirtioPath();
-      onLog?.(`Downloading VirtIO Windows drivers to ${targetVirtio}...`);
+      appendLog(onLog, `Downloading VirtIO Windows drivers to ${targetVirtio}...`);
       await downloadFileWithProgress(VIRTIO_DOWNLOAD_URL, targetVirtio, onProgress, onLog);
-      onLog?.('virtio-win.iso downloaded successfully.');
+      appendLog(onLog, 'virtio-win.iso downloaded successfully.');
     }
 
     // 2. Install QEMU & swtpm if any core virtualization binary or firmware is missing
     const needQemuOrSwtpm = !initial.qemu || !initial.qemuImg || !initial.swtpm || !initial.uefiFirmware;
     if (needQemuOrSwtpm) {
       if (initial.brew) {
-        onLog?.(`Running ${initial.brew} install qemu swtpm ...`);
+        appendLog(onLog, `Running ${initial.brew} install qemu swtpm ...`);
         await new Promise((resolve, reject) => {
           const child = spawn(initial.brew, ['install', 'qemu', 'swtpm'], {
             env: {
@@ -277,16 +615,36 @@ async function installMissingDependencies({ onLog, onProgress } = {}) {
             },
             stdio: ['ignore', 'pipe', 'pipe']
           });
+          activeCancelFn = () => {
+            try {
+              child.kill('SIGTERM');
+            } catch {}
+          };
           child.stdout.on('data', (d) => onLog?.(d.toString()));
           child.stderr.on('data', (d) => onLog?.(d.toString()));
           child.on('error', reject);
           child.on('exit', (code) => {
+            activeCancelFn = null;
             if (code === 0) resolve();
             else reject(new Error(`brew install exited with status ${code}`));
           });
         });
+      } else if (initial.port) {
+        appendLog(onLog, 'MacPorts detected — opening macOS Terminal to run: sudo port install qemu swtpm');
+        const portCmd = 'sudo port install qemu swtpm && echo "HyperDesk dependencies ready! You can return to HyperDesk."';
+        const osa = `tell application "Terminal"\nactivate\ndo script ${JSON.stringify(portCmd)}\nend tell`;
+        await new Promise((resolve, reject) => {
+          const t = spawn('/usr/bin/osascript', ['-e', osa], { stdio: 'pipe' });
+          t.on('error', reject);
+          t.on('exit', (code) =>
+            code === 0
+              ? resolve()
+              : reject(new Error(`Could not open Terminal automatically (osascript ${code}). Use Copy Manual Command instead.`))
+          );
+        });
+        return { ok: true, launchedTerminal: true, deps: checkDependencies() };
       } else {
-        onLog?.('Homebrew not found — opening macOS Terminal to install Homebrew + qemu + swtpm...');
+        appendLog(onLog, 'Homebrew/MacPorts not found — opening macOS Terminal to install Homebrew + qemu + swtpm...');
         const installCmd =
           '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" && ' +
           '(test -x /opt/homebrew/bin/brew && eval "$(/opt/homebrew/bin/brew shellenv)" || eval "$(/usr/local/bin/brew shellenv)") && ' +
@@ -295,7 +653,11 @@ async function installMissingDependencies({ onLog, onProgress } = {}) {
         await new Promise((resolve, reject) => {
           const t = spawn('/usr/bin/osascript', ['-e', osa], { stdio: 'pipe' });
           t.on('error', reject);
-          t.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`osascript failed (${code})`))));
+          t.on('exit', (code) =>
+            code === 0
+              ? resolve()
+              : reject(new Error(`Could not open Terminal automatically (osascript ${code}). Use Copy Manual Command instead.`))
+          );
         });
         return { ok: true, launchedTerminal: true, deps: checkDependencies() };
       }
@@ -304,6 +666,7 @@ async function installMissingDependencies({ onLog, onProgress } = {}) {
     const updated = checkDependencies();
     return { ok: updated.allReady, launchedTerminal: false, deps: updated };
   } finally {
+    activeCancelFn = null;
     isInstalling = false;
   }
 }
@@ -312,13 +675,20 @@ module.exports = {
   SEARCH_BIN_DIRS,
   EDK2_SHARE_DIRS,
   VIRTIO_DOWNLOAD_URL,
+  MIN_VIRTIO_ISO_BYTES,
+  MAX_VIRTIO_ISO_BYTES,
   getEnrichedPath,
   resolveBinary,
   findEdk2FirmwarePaths,
   getAppSupportVirtioPath,
   resolveVirtioIsoPath,
+  buildManualInstallCommand,
   checkDependencies,
   checkInternetConnectivity,
+  downloadFileWithProgress,
+  downloadVirtioIso,
+  installVirtioFromLocalFile,
+  cancelDependencyInstall,
   installMissingDependencies,
   getIsInstalling: () => isInstalling
 };

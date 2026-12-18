@@ -7,6 +7,7 @@ export default function SetupWizard({ onComplete }) {
   const [engineInfo, setEngineInfo] = useState(null);
   const [checking, setChecking] = useState(false);
   const [downloadingVirtio, setDownloadingVirtio] = useState(false);
+  const [virtioProgress, setVirtioProgress] = useState(null);
   const [selectedIso, setSelectedIso] = useState(null);
   const [showX64Guide, setShowX64Guide] = useState(false);
   const [mountVirtio, setMountVirtio] = useState(true);
@@ -33,10 +34,16 @@ export default function SetupWizard({ onComplete }) {
 
   useEffect(() => {
     refreshChecks();
+    const unsubProg = window.mudassirAPI.onDownloadProgress?.((p) => {
+      if (p && typeof p.percent === 'number') setVirtioProgress(p);
+    });
+    return () => unsubProg?.();
   }, []);
 
   const handleDownloadVirtio = async () => {
     setDownloadingVirtio(true);
+    setVirtioProgress({ percent: 0, downloadedMB: 0, totalMB: 0 });
+    setErrorMsg('');
     setStatusLog('Downloading virtio-win.iso from Fedora stable feed...');
     try {
       await window.mudassirAPI.downloadVirtioIso();
@@ -46,6 +53,20 @@ export default function SetupWizard({ onComplete }) {
       setErrorMsg(`VirtIO download error: ${e.message}`);
     } finally {
       setDownloadingVirtio(false);
+      setVirtioProgress(null);
+    }
+  };
+
+  const handleLocateVirtio = async () => {
+    setErrorMsg('');
+    try {
+      const res = await window.mudassirAPI.pickVirtioIso?.();
+      if (res?.path) {
+        setStatusLog('virtio-win.iso imported successfully.');
+        await refreshChecks();
+      }
+    } catch (e) {
+      setErrorMsg(`VirtIO import error: ${e.message}`);
     }
   };
 
@@ -261,9 +282,18 @@ export default function SetupWizard({ onComplete }) {
                   </div>
                 </div>
                 {!allChecks.virtioDrivers && (
-                  <button className="btn btn-sm btn-primary" onClick={handleDownloadVirtio} disabled={downloadingVirtio}>
-                    {downloadingVirtio ? 'Downloading...' : 'Download ISO'}
-                  </button>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button className="btn btn-sm" onClick={handleLocateVirtio} disabled={downloadingVirtio}>
+                      Locate ISO
+                    </button>
+                    <button className="btn btn-sm btn-primary" onClick={handleDownloadVirtio} disabled={downloadingVirtio}>
+                      {downloadingVirtio
+                        ? virtioProgress?.percent > 0
+                          ? `Downloading ${virtioProgress.percent}%`
+                          : 'Connecting...'
+                        : 'Download ISO'}
+                    </button>
+                  </div>
                 )}
               </div>
 

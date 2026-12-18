@@ -50,12 +50,12 @@ function findBinary(name, extraDirs = []) {
   return null;
 }
 
-function firstExistingFile(candidates) {
+function firstExistingFile(candidates, minBytes = 1) {
   for (const p of candidates) {
     if (!p) continue;
     try {
       const stat = fs.statSync(p);
-      if (stat.isFile()) return p;
+      if (stat.isFile() && stat.size >= minBytes) return p;
     } catch {
       // continue
     }
@@ -66,15 +66,16 @@ function firstExistingFile(candidates) {
 function findEdk2Firmware(arch = process.arch === 'arm64' ? 'arm64' : 'x64') {
   const shareDirs = [...QEMU_SHARE_DIRS];
   // Include Homebrew versioned Cellar share/qemu if present
-  try {
-    const cellar = '/opt/homebrew/Cellar/qemu';
-    if (fs.existsSync(cellar)) {
-      for (const ver of fs.readdirSync(cellar)) {
-        shareDirs.unshift(path.join(cellar, ver, 'share', 'qemu'));
+  for (const cellar of ['/opt/homebrew/Cellar/qemu', '/usr/local/Cellar/qemu']) {
+    try {
+      if (fs.existsSync(cellar)) {
+        for (const ver of fs.readdirSync(cellar)) {
+          shareDirs.unshift(path.join(cellar, ver, 'share', 'qemu'));
+        }
       }
+    } catch {
+      // ignore
     }
-  } catch {
-    // ignore
   }
 
   const codeNames =
@@ -142,7 +143,7 @@ function resolveResourcePaths(customRoots = []) {
   }
 
   return {
-    virtioIso: firstExistingFile(virtioCandidates),
+    virtioIso: firstExistingFile(virtioCandidates, 50 * 1024 * 1024),
     toolsIso: firstExistingFile(toolsCandidates),
     unattendIso: firstExistingFile(unattendCandidates)
   };

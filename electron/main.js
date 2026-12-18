@@ -1119,16 +1119,28 @@ function registerIpcHandlers() {
       onProgress: (prog) => sendToAllRenderers('event:download-progress', prog)
     });
   });
+  ipcMain.handle('deps:cancelInstall', () => deps.cancelDependencyInstall());
+  ipcMain.handle('deps:pickVirtioIso', async () => {
+    const res = await dialog.showOpenDialog({
+      title: 'Select Downloaded virtio-win.iso',
+      properties: ['openFile'],
+      filters: [{ name: 'ISO Disk Images', extensions: ['iso'] }]
+    });
+    if (res.canceled || res.filePaths.length === 0) return null;
+    return deps.installVirtioFromLocalFile(res.filePaths[0], {
+      onLog: (line) => sendToAllRenderers('deps:install-log', line)
+    });
+  });
 
   ipcMain.handle('env:downloadVirtio', async () => {
     const outPath = app.isPackaged
-      ? path.join(vmStore.APP_SUPPORT_DIR, 'drivers', 'virtio-win.iso')
+      ? deps.getAppSupportVirtioPath()
       : path.join(__dirname, '..', 'resources', 'drivers', 'virtio-win.iso');
-    fs.mkdirSync(path.dirname(outPath), { recursive: true });
-    const url =
-      'https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso';
-    await execFileAsync('/usr/bin/curl', ['-fL', url, '-o', outPath], { timeout: 600000 });
-    return { path: outPath };
+    return deps.downloadVirtioIso({
+      targetPath: outPath,
+      onLog: (line) => sendToAllRenderers('deps:install-log', line),
+      onProgress: (prog) => sendToAllRenderers('event:download-progress', prog)
+    });
   });
 
   ipcMain.handle('env:buildToolsIso', async () => {
