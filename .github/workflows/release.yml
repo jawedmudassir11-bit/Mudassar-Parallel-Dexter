@@ -87,12 +87,14 @@ jobs:
           if [ -n "$OPT_APPLE_ID" ]; then export APPLE_ID="$OPT_APPLE_ID"; fi
           if [ -n "$OPT_APPLE_APP_SPECIFIC_PASSWORD" ]; then export APPLE_APP_SPECIFIC_PASSWORD="$OPT_APPLE_APP_SPECIFIC_PASSWORD"; fi
           if [ -n "$OPT_APPLE_TEAM_ID" ]; then export APPLE_TEAM_ID="$OPT_APPLE_TEAM_ID"; fi
-          npx electron-builder --mac dmg --x64 --publish never
-          npx electron-builder --mac dmg --arm64 --publish never
+          npx electron-builder --mac dmg zip --x64 --publish never
+          npx electron-builder --mac dmg zip --arm64 --publish never
+          node scripts/generate-latest-mac.js
 
-      - name: Verify DMG checksums and code signatures
+      - name: Verify DMG checksums, update metadata, and code signatures
         run: |
-          ls -lh dist/HyperDesk-x64.dmg dist/HyperDesk-arm64.dmg
+          ls -lh dist/HyperDesk-x64.dmg dist/HyperDesk-arm64.dmg dist/HyperDesk-x64-mac.zip dist/HyperDesk-arm64-mac.zip dist/latest-mac.yml dist/SHA256SUMS.txt
+          cat dist/latest-mac.yml
           hdiutil verify dist/HyperDesk-x64.dmg
           hdiutil verify dist/HyperDesk-arm64.dmg
           for app in dist/mac*/HyperDesk.app; do
@@ -100,7 +102,7 @@ jobs:
             codesign --verify --deep --strict --verbose=2 "$app"
           done
 
-      - name: Upload both DMGs to GitHub Release
+      - name: Upload release DMGs, ZIPs, and update metadata to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -111,4 +113,8 @@ jobs:
           gh release upload "$TAG" \
             dist/HyperDesk-x64.dmg \
             dist/HyperDesk-arm64.dmg \
+            dist/HyperDesk-x64-mac.zip \
+            dist/HyperDesk-arm64-mac.zip \
+            dist/latest-mac.yml \
+            dist/SHA256SUMS.txt \
             --clobber

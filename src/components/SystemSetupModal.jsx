@@ -9,23 +9,36 @@ export default function SystemSetupModal({ deps, onDepsUpdated, onClose, allowDi
   const [showLogs, setShowLogs] = useState(true);
   const [logs, setLogs] = useState('');
   const [progress, setProgress] = useState(null);
+  const [lockNotice, setLockNotice] = useState(null);
   const [errMsg, setErrMsg] = useState('');
   const [copied, setCopied] = useState(false);
+  const [copiedLockCmd, setCopiedLockCmd] = useState(false);
   const logBoxRef = useRef(null);
 
   useEffect(() => {
     const unsubLog = window.mudassirAPI.onDepsInstallLog?.((line) => {
       const normalized = String(line).endsWith('\n') ? String(line) : `${line}\n`;
+      if (/Waiting for lock on[^\n]*\.registry\.lock/i.test(normalized)) {
+        setLockNotice({
+          message:
+            'MacPorts is waiting for its registry lock (background sync/install is running). Wait 1–2 minutes; if stuck, copy the lock recovery command.',
+          recoveryCommand: deps?.macPortsLockRecoveryCmd
+        });
+      }
       setLogs((prev) => (prev + normalized).slice(-12000));
     });
     const unsubProg = window.mudassirAPI.onDownloadProgress?.((p) => {
       if (p && typeof p.percent === 'number') setProgress(p);
     });
+    const unsubLock = window.mudassirAPI.onDepsLockNotice?.((notice) => {
+      if (notice) setLockNotice(notice);
+    });
     return () => {
       unsubLog?.();
       unsubProg?.();
+      unsubLock?.();
     };
-  }, []);
+  }, [deps?.macPortsLockRecoveryCmd]);
 
   useEffect(() => {
     if (logBoxRef.current) {
@@ -128,8 +141,8 @@ export default function SystemSetupModal({ deps, onDepsUpdated, onClose, allowDi
     deps?.manualCommand ||
     (!deps?.virtioIso
       ? fallbackVirtioCmd
-      : deps?.packageManager === 'port'
-      ? 'sudo port install qemu swtpm'
+      : deps?.arch === 'x64' || deps?.packageManager === 'port'
+      ? 'sudo /opt/local/bin/port install qemu swtpm'
       : deps?.brew
       ? 'brew install qemu swtpm'
       : '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" && brew install qemu swtpm');
@@ -167,7 +180,7 @@ export default function SystemSetupModal({ deps, onDepsUpdated, onClose, allowDi
 
   return (
     <div className="modal-backdrop">
-      <div className="modal-panel" style={{ maxWidth: 640, padding: '22px 26px' }}>
+      <div className="modal-panel" style={{ maxWidth: 660, padding: '22px 26px', maxHeight: '90vh', overflowY: 'auto' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 14 }}>
           <BrandLogo size={42} />
           <div style={{ flex: 1 }}>
@@ -185,7 +198,7 @@ export default function SystemSetupModal({ deps, onDepsUpdated, onClose, allowDi
           </span>
         </div>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 14 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 12 }}>
           {items.map((it) => (
             <div
               key={it.label}
@@ -220,6 +233,82 @@ export default function SystemSetupModal({ deps, onDepsUpdated, onClose, allowDi
             </div>
           ))}
         </div>
+
+        {deps?.needsMacPortsInstall && (
+          <div
+            className="glass-card"
+            style={{
+              padding: '10px 14px',
+              marginBottom: 12,
+              borderColor: 'rgba(10, 132, 255, 0.45)',
+              background: 'rgba(10, 132, 255, 0.1)'
+            }}
+          >
+            <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 4 }}>
+              Intel Mac Setup via MacPorts (Recommended)
+            </div>
+            <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+              Homebrew 7.0 moved Intel Macs to Tier 3 without prebuilt bottles. Install MacPorts instead:
+              <br />
+              1. Run <code>xcode-select --install</code> in Terminal
+              <br />
+              2. Install the MacPorts <code>.pkg</code> matching your macOS version
+              <br />
+              3. Run <code>sudo /opt/local/bin/port install qemu swtpm</code>
+            </div>
+            <div style={{ marginTop: 8, display: 'flex', gap: 8 }}>
+              <button
+                className="btn btn-sm btn-primary"
+                onClick={() => window.mudassirAPI.openExternal(deps?.macPortsUrl || 'https://www.macports.org/install.php')}
+              >
+                Open MacPorts Downloads ↗
+              </button>
+            </div>
+          </div>
+        )}
+
+        {lockNotice && (
+          <div
+            className="glass-card"
+            style={{
+              padding: '9px 12px',
+              marginBottom: 12,
+              borderColor: 'rgba(255, 159, 10, 0.45)',
+              background: 'rgba(255, 159, 10, 0.12)',
+              fontSize: 11.5,
+              color: '#ffd180'
+            }}
+          >
+            <div style={{ marginBottom: 6 }}>{lockNotice.message}</div>
+            {lockNotice.recoveryCommand && (
+              <button
+                className="btn btn-sm"
+                onClick={async () => {
+                  await window.mudassirAPI.copyText(lockNotice.recoveryCommand);
+                  setCopiedLockCmd(true);
+                  setTimeout(() => setCopiedLockCmd(false), 2000);
+                }}
+              >
+                {copiedLockCmd ? '✓ Copied Lock Recovery Command' : 'Copy Stale Lock Recovery Command'}
+              </button>
+            )}
+          </div>
+        )}
+
+        {deps?.smbdNotice && (
+          <div
+            className="glass-card"
+            style={{
+              padding: '8px 12px',
+              marginBottom: 12,
+              borderColor: 'rgba(255, 255, 255, 0.12)',
+              fontSize: 11.5,
+              color: 'var(--text-secondary)'
+            }}
+          >
+            {deps.smbdNotice}
+          </div>
+        )}
 
         {progress && !ready && (
           <div style={{ marginBottom: 12 }}>
@@ -258,7 +347,7 @@ export default function SystemSetupModal({ deps, onDepsUpdated, onClose, allowDi
               style={{
                 margin: '6px 0 0',
                 padding: 10,
-                height: 110,
+                height: 100,
                 overflowY: 'auto',
                 borderRadius: 8,
                 background: 'rgba(10, 12, 18, 0.85)',

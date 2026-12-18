@@ -128,7 +128,8 @@ export default function SetupWizard({ onComplete }) {
         isoPath: selectedIso?.path || '',
         isoSha256: selectedIso?.sha256 || '',
         uefiEnabled: true,
-        tpmEnabled: true,
+        tpmEnabled: (selectedIso?.detectedOs || 'windows11') === 'windows11',
+        storageController: (selectedIso?.detectedOs || 'windows11') === 'ubuntu' ? 'virtio-scsi' : 'sata',
         expressSetup: mountVirtio,
         mountVirtio
       });

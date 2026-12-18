@@ -13,6 +13,8 @@ class VncClient extends EventEmitter {
     this.framebuffer = null;
     this.buttonMask = 0;
     this.updateTimer = null;
+    this.refreshIntervalMs = 50;
+    this.pausedUpdates = false;
     this.pendingRects = 0;
     this.activeRect = null;
   }
@@ -54,6 +56,25 @@ class VncClient extends EventEmitter {
     if (this.updateTimer) {
       clearInterval(this.updateTimer);
       this.updateTimer = null;
+    }
+  }
+
+  startUpdateTimer() {
+    this.stopPolling();
+    if (this.pausedUpdates || this.state !== 'READY') return;
+    const ms = Math.max(30, Math.min(2000, Number(this.refreshIntervalMs) || 50));
+    this.updateTimer = setInterval(() => this.requestUpdate(true), ms);
+  }
+
+  setRefreshInterval(ms = 50, paused = false) {
+    const nextMs = Math.max(30, Math.min(2000, Number(ms) || 50));
+    const nextPaused = Boolean(paused);
+    if (nextMs === this.refreshIntervalMs && nextPaused === this.pausedUpdates) return;
+    this.refreshIntervalMs = nextMs;
+    this.pausedUpdates = nextPaused;
+    if (this.state === 'READY') {
+      if (this.pausedUpdates) this.stopPolling();
+      else this.startUpdateTimer();
     }
   }
 
@@ -160,7 +181,7 @@ class VncClient extends EventEmitter {
         this.state = 'READY';
         this.emit('connected', { width: w, height: h });
         this.requestUpdate(false);
-        this.updateTimer = setInterval(() => this.requestUpdate(true), 50);
+        this.startUpdateTimer();
       } else if (this.state === 'READY') {
         if (this.buf.length < 1) return;
         const msgType = this.buf.readUInt8(0);

@@ -1,61 +1,48 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  mapClientToFramebuffer,
+  applyRelativePointerDelta,
+  computeCanvasCursorState,
+  browserButtonsToRfbMask,
+  drainHeldModifierKeysyms,
+  translateKeyboardEvent
+} from '../utils/pointerMath';
 
-function keyEventToX11Keysym(e) {
-  const map = {
-    Backspace: 0xff08,
-    Tab: 0xff09,
-    Enter: 0xff0d,
-    Pause: 0xff13,
-    Escape: 0xff1b,
-    PrintScreen: 0xff61,
-    Insert: 0xff63,
-    ContextMenu: 0xff67,
-    NumLock: 0xff7f,
-    Delete: 0xffff,
-    Home: 0xff50,
-    ArrowLeft: 0xff51,
-    ArrowUp: 0xff52,
-    ArrowRight: 0xff53,
-    ArrowDown: 0xff54,
-    PageUp: 0xff55,
-    PageDown: 0xff56,
-    End: 0xff57,
-    Shift: 0xffe1,
-    Control: 0xffe3,
-    CapsLock: 0xffe5,
-    Alt: 0xffe9,
-    Meta: 0xffe7
-  };
-  if (map[e.key]) return map[e.key];
-  if (e.key.length === 1) {
-    const code = e.key.codePointAt(0);
-    if (code <= 0xff) return code;
-    return 0x01000000 | code;
-  }
-  if (/^F([1-9]|1[0-2])$/.test(e.key)) {
-    return 0xffbd + parseInt(e.key.slice(1), 10);
-  }
-  return 0;
-}
-
-function browserButtonsToRfbMask(buttons) {
-  let mask = 0;
-  if (buttons & 1) mask |= 1; // Left
-  if (buttons & 4) mask |= 2; // Middle
-  if (buttons & 2) mask |= 4; // Right
-  return mask;
-}
-
-export default function VncCanvas({ vmId, interactive = false, status, fallbackNotice, style = {} }) {
+export default function VncCanvas({
+  vmId,
+  interactive = false,
+  status,
+  fallbackNotice,
+  pointerLockMode = false,
+  onPointerLockChange,
+  mapCmdToCtrl = false,
+  hideHostCursor = true,
+  toolsConnected = false,
+  style = {}
+}) {
   const canvasRef = useRef(null);
   const resRef = useRef({ width: 640, height: 480 });
+  const virtualPosRef = useRef({ x: 320, y: 240 });
+  const heldModifiersRef = useRef(new Set());
   const [hasFrames, setHasFrames] = useState(false);
+  const [insideContent, setInsideContent] = useState(false);
+  const [pointerLocked, setPointerLocked] = useState(false);
+
+  const releaseAllModifiers = useCallback(() => {
+    if (!window.mudassirAPI?.vncSendKey) {
+      heldModifiersRef.current.clear();
+      return;
+    }
+    const syms = drainHeldModifierKeysyms(heldModifiersRef.current);
+    for (const sym of syms) {
+      window.mudassirAPI.vncSendKey(vmId, sym, false);
+    }
+  }, [vmId]);
 
   const ensureCanvasSize = (w, h) => {
     const canvas = canvasRef.current;
     if (!canvas || w <= 0 || h <= 0) return;
     if (canvas.width !== w || canvas.height !== h) {
-      // Preserve existing content across resize if possible
       const tmp = document.createElement('canvas');
       tmp.width = canvas.width;
       tmp.height = canvas.height;
@@ -70,6 +57,10 @@ export default function VncCanvas({ vmId, interactive = false, status, fallbackN
         ctx.drawImage(tmp, 0, 0);
       }
       resRef.current = { width: w, height: h };
+      virtualPosRef.current = {
+        x: Math.min(w - 1, Math.max(0, virtualPosRef.current.x)),
+        y: Math.min(h - 1, Math.max(0, virtualPosRef.current.y))
+      };
     }
   };
 
@@ -87,11 +78,17 @@ export default function VncCanvas({ vmId, interactive = false, status, fallbackN
       if (rect.fbWidth && rect.fbHeight) {
         ensureCanvasSize(rect.fbWidth, rect.fbHeight);
       } else if (rect.x + rect.w > resRef.current.width || rect.y + rect.h > resRef.current.height) {
-        ensureCanvasSize(Math.max(resRef.current.width, rect.x + rect.w), Math.max(resRef.current.height, rect.y + rect.h));
+        ensureCanvasSize(
+          Math.max(resRef.current.width, rect.x + rect.w),
+          Math.max(resRef.current.height, rect.y + rect.h)
+        );
       }
       const ctx = canvasRef.current.getContext('2d');
       if (!ctx || !rect.w || !rect.h) return;
-      const raw = rect.data instanceof ArrayBuffer ? new Uint8ClampedArray(rect.data) : new Uint8ClampedArray(rect.data.buffer || rect.data);
+      const raw =
+        rect.data instanceof ArrayBuffer
+          ? new Uint8ClampedArray(rect.data)
+          : new Uint8ClampedArray(rect.data.buffer || rect.data);
       const expected = rect.w * rect.h * 4;
       if (raw.length < expected) return;
       const img = new ImageData(raw.subarray(0, expected), rect.w, rect.h);
@@ -108,7 +105,12 @@ export default function VncCanvas({ vmId, interactive = false, status, fallbackN
   useEffect(() => {
     if (status !== 'running') {
       setHasFrames(false);
-      return;
+      setInsideContent(false);
+      releaseAllModifiers();
+      if (document.pointerLockElement === canvasRef.current) {
+        document.exitPointerLock?.();
+      }
+      return undefined;
     }
     if (interactive && canvasRef.current) {
       canvasRef.current.focus();
@@ -120,10 +122,11 @@ export default function VncCanvas({ vmId, interactive = false, status, fallbackN
       return () => {
         clearTimeout(t1);
         clearTimeout(t2);
+        releaseAllModifiers();
       };
     }
-    return undefined;
-  }, [vmId, status]);
+    return () => releaseAllModifiers();
+  }, [vmId, status, interactive, releaseAllModifiers]);
 
   useEffect(() => {
     if (interactive && status === 'running' && hasFrames && canvasRef.current) {
@@ -131,53 +134,197 @@ export default function VncCanvas({ vmId, interactive = false, status, fallbackN
     }
   }, [interactive, status, hasFrames]);
 
+  // Release stuck modifier keys and restore cursor on focus loss, Cmd+Tab, or tab hide
+  useEffect(() => {
+    const onBlurOrHidden = () => {
+      releaseAllModifiers();
+      setInsideContent(false);
+      if (document.pointerLockElement === canvasRef.current) {
+        document.exitPointerLock?.();
+      }
+    };
+    const onVisibility = () => {
+      if (document.hidden) onBlurOrHidden();
+    };
+    const onPointerLockChange = () => {
+      const locked = Boolean(canvasRef.current && document.pointerLockElement === canvasRef.current);
+      setPointerLocked(locked);
+      if (!locked) {
+        onPointerLockChange?.(false);
+      }
+    };
+
+    window.addEventListener('blur', onBlurOrHidden);
+    document.addEventListener('visibilitychange', onVisibility);
+    document.addEventListener('pointerlockchange', onPointerLockChange);
+    return () => {
+      window.removeEventListener('blur', onBlurOrHidden);
+      document.removeEventListener('visibilitychange', onVisibility);
+      document.removeEventListener('pointerlockchange', onPointerLockChange);
+      releaseAllModifiers();
+    };
+  }, [releaseAllModifiers, onPointerLockChange]);
+
+  // Sync Gaming Mouse pointer lock mode requested by toolbar
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    if (pointerLockMode && interactive && status === 'running') {
+      try {
+        const res = canvas.requestPointerLock?.();
+        if (res && typeof res.catch === 'function') res.catch(() => {});
+      } catch {
+        // Requires user click inside canvas if Chromium gates pointer lock without gesture
+      }
+    } else if (!pointerLockMode && document.pointerLockElement === canvas) {
+      document.exitPointerLock?.();
+    }
+  }, [pointerLockMode, interactive, status]);
+
   const mapPointer = (e) => {
     const canvas = canvasRef.current;
-    if (!canvas) return { x: 0, y: 0 };
-    const rect = canvas.getBoundingClientRect();
-    const { width, height } = resRef.current;
-    // Account for object-fit: contain letterboxing/pillarboxing
-    const scale = Math.min(rect.width / Math.max(1, width), rect.height / Math.max(1, height));
-    const drawW = width * scale;
-    const drawH = height * scale;
-    const offsetX = rect.left + (rect.width - drawW) / 2;
-    const offsetY = rect.top + (rect.height - drawH) / 2;
-    const x = Math.max(0, Math.min(width - 1, Math.round(((e.clientX - offsetX) / Math.max(1, drawW)) * width)));
-    const y = Math.max(0, Math.min(height - 1, Math.round(((e.clientY - offsetY) / Math.max(1, drawH)) * height)));
-    return { x, y };
+    if (!canvas) return { x: 0, y: 0, insideContent: false };
+    return mapClientToFramebuffer({
+      clientX: e.clientX,
+      clientY: e.clientY,
+      rect: canvas.getBoundingClientRect(),
+      fbWidth: resRef.current.width,
+      fbHeight: resRef.current.height,
+      devicePixelRatio: typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1
+    });
   };
 
   const handleMouse = (e, overrideButtons) => {
     if (!interactive || !window.mudassirAPI || status !== 'running') return;
-    const { x, y } = mapPointer(e);
-    const mask = overrideButtons !== undefined ? browserButtonsToRfbMask(overrideButtons) : browserButtonsToRfbMask(e.buttons);
-    window.mudassirAPI.vncSendPointer(vmId, x, y, mask);
+    const mask =
+      overrideButtons !== undefined
+        ? browserButtonsToRfbMask(overrideButtons)
+        : browserButtonsToRfbMask(e.buttons);
+
+    if (pointerLocked && document.pointerLockElement === canvasRef.current) {
+      const dx = Number(e.movementX) || 0;
+      const dy = Number(e.movementY) || 0;
+      if (toolsConnected && window.mudassirAPI.vncSendRelativePointer && (dx !== 0 || dy !== 0)) {
+        window.mudassirAPI.vncSendRelativePointer(vmId, dx, dy);
+        if (overrideButtons !== undefined || e.type === 'mousedown' || e.type === 'mouseup') {
+          window.mudassirAPI.vncSendPointer(
+            vmId,
+            virtualPosRef.current.x,
+            virtualPosRef.current.y,
+            mask
+          );
+        }
+        return;
+      }
+      const nextPos = applyRelativePointerDelta({
+        x: virtualPosRef.current.x,
+        y: virtualPosRef.current.y,
+        dx,
+        dy,
+        fbWidth: resRef.current.width,
+        fbHeight: resRef.current.height
+      });
+      virtualPosRef.current = nextPos;
+      window.mudassirAPI.vncSendPointer(vmId, nextPos.x, nextPos.y, mask);
+      return;
+    }
+
+    const mapped = mapPointer(e);
+    if (mapped.insideContent !== insideContent) {
+      setInsideContent(mapped.insideContent);
+    }
+    virtualPosRef.current = { x: mapped.x, y: mapped.y };
+    window.mudassirAPI.vncSendPointer(vmId, mapped.x, mapped.y, mask);
+  };
+
+  const handleMouseLeave = () => {
+    if (!pointerLocked) {
+      setInsideContent(false);
+    }
+    releaseAllModifiers();
   };
 
   const handleWheel = (e) => {
     if (!interactive || !window.mudassirAPI?.vncSendWheel || status !== 'running' || !e.deltaY) return;
     e.preventDefault();
+    if (pointerLocked) {
+      window.mudassirAPI.vncSendWheel(vmId, virtualPosRef.current.x, virtualPosRef.current.y, e.deltaY);
+      return;
+    }
     const { x, y } = mapPointer(e);
     window.mudassirAPI.vncSendWheel(vmId, x, y, e.deltaY);
   };
 
   const handleKey = (e, down) => {
     if (!interactive || !window.mudassirAPI || status !== 'running') return;
-    // Allow macOS app window shortcuts (Cmd+Q, Cmd+W, Cmd+M, Cmd+H, Ctrl+Cmd+C)
-    if (e.metaKey && ['q', 'w', 'm', 'h'].includes(e.key.toLowerCase())) return;
-    if (e.metaKey && e.ctrlKey && e.key.toLowerCase() === 'c') return;
-    const sym = keyEventToX11Keysym(e);
-    if (sym) {
+
+    // Allow Ctrl+Cmd release of Gaming Mouse Pointer Lock cleanly
+    if (pointerLocked && down && e.ctrlKey && e.metaKey) {
+      e.preventDefault();
+      document.exitPointerLock?.();
+      onPointerLockChange?.(false);
+      releaseAllModifiers();
+      return;
+    }
+
+    const decision = translateKeyboardEvent(e, { mapCmdToCtrl, pointerLocked });
+    if (decision.action === 'host-shortcut') return;
+
+    if (decision.action === 'release-pointer-lock') {
+      if (down) {
+        e.preventDefault();
+        document.exitPointerLock?.();
+        onPointerLockChange?.(false);
+        releaseAllModifiers();
+      }
+      return;
+    }
+
+    if (decision.action === 'ctrl-combo') {
       e.preventDefault();
       e.stopPropagation();
-      window.mudassirAPI.vncSendKey(vmId, sym, down);
+      if (down) {
+        if (heldModifiersRef.current.has(decision.metaKeysym)) {
+          heldModifiersRef.current.delete(decision.metaKeysym);
+          window.mudassirAPI.vncSendKey(vmId, decision.metaKeysym, false);
+        }
+        window.mudassirAPI.vncSendKey(vmId, decision.ctrlKeysym, true);
+        window.mudassirAPI.vncSendKey(vmId, decision.keysym, true);
+        window.mudassirAPI.vncSendKey(vmId, decision.keysym, false);
+        window.mudassirAPI.vncSendKey(vmId, decision.ctrlKeysym, false);
+      }
+      return;
+    }
+
+    if (decision.action === 'forward' && decision.keysym) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (decision.isModifier) {
+        if (down) heldModifiersRef.current.add(decision.keysym);
+        else heldModifiersRef.current.delete(decision.keysym);
+      }
+      window.mudassirAPI.vncSendKey(vmId, decision.keysym, down);
     }
   };
+
+  const cursorState = computeCanvasCursorState({
+    interactive,
+    status,
+    hasFrames,
+    insideContent,
+    pointerLocked,
+    hideHostCursor
+  });
 
   return (
     <div
       tabIndex={interactive ? 0 : -1}
       onClick={() => interactive && canvasRef.current?.focus()}
+      onMouseLeave={handleMouseLeave}
+      onBlur={() => {
+        setInsideContent(false);
+        releaseAllModifiers();
+      }}
       onKeyDown={(e) => handleKey(e, true)}
       onKeyUp={(e) => handleKey(e, false)}
       style={{
@@ -199,10 +346,29 @@ export default function VncCanvas({ vmId, interactive = false, status, fallbackN
       <canvas
         ref={canvasRef}
         tabIndex={interactive ? 0 : -1}
-        onClick={() => interactive && canvasRef.current?.focus()}
+        onClick={() => {
+          if (!interactive || !canvasRef.current) return;
+          canvasRef.current.focus();
+          if (pointerLockMode && document.pointerLockElement !== canvasRef.current) {
+            try {
+              const res = canvasRef.current.requestPointerLock?.();
+              if (res && typeof res.catch === 'function') res.catch(() => {});
+            } catch {}
+          }
+        }}
+        onMouseEnter={(e) => handleMouse(e)}
         onMouseMove={(e) => handleMouse(e)}
+        onMouseLeave={handleMouseLeave}
         onMouseDown={(e) => {
-          if (interactive && canvasRef.current) canvasRef.current.focus();
+          if (interactive && canvasRef.current) {
+            canvasRef.current.focus();
+            if (pointerLockMode && document.pointerLockElement !== canvasRef.current) {
+              try {
+                const res = canvasRef.current.requestPointerLock?.();
+                if (res && typeof res.catch === 'function') res.catch(() => {});
+              } catch {}
+            }
+          }
           handleMouse(e);
         }}
         onMouseUp={(e) => handleMouse(e, e.buttons)}
@@ -217,7 +383,7 @@ export default function VncCanvas({ vmId, interactive = false, status, fallbackN
           outline: 'none',
           background: '#000',
           display: hasFrames && status === 'running' ? 'block' : 'none',
-          cursor: interactive ? 'default' : 'pointer'
+          cursor: cursorState.cursorCss
         }}
       />
 

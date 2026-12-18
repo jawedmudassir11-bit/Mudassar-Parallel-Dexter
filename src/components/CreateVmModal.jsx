@@ -1,20 +1,25 @@
 import React, { useState } from 'react';
 import { UbuntuIcon, WindowsIcon } from './Icons';
 
-const PRESET_MAP = {
-  productivity: { label: 'Productivity', ramMB: 4096, cpuCores: 2, diskGB: 64 },
-  coding: { label: 'Coding & Apps', ramMB: 8192, cpuCores: 4, diskGB: 80 },
-  gaming: { label: 'Light Gaming', ramMB: 12288, cpuCores: 6, diskGB: 128 }
-};
+const PROFILE_OPTIONS = [
+  { id: 'balanced', label: 'Balanced (Auto)' },
+  { id: 'battery', label: 'Battery Saver' },
+  { id: 'performance', label: 'High Performance' }
+];
 
 export default function CreateVmModal({ onClose, onCreated, sysInfo }) {
   const autoDef = sysInfo?.autoBalanced || { ramMB: 8192, cpuCores: 4 };
+  const physMax = sysInfo?.physicalCpuCount || sysInfo?.cpuCount || 8;
+  const presets = sysInfo?.profilePresets || {};
+
   const [osType, setOsType] = useState('windows11');
-  const [preset, setPreset] = useState('coding');
+  const [resourceProfile, setResourceProfile] = useState('balanced');
   const [autoBalance, setAutoBalance] = useState(true);
   const [ramMB, setRamMB] = useState(autoDef.ramMB);
   const [cpuCores, setCpuCores] = useState(autoDef.cpuCores);
   const [diskGB, setDiskGB] = useState(80);
+  const [storageController, setStorageController] = useState('sata');
+  const [safeInstallMode, setSafeInstallMode] = useState(false);
   const [expressSetup, setExpressSetup] = useState(true);
   const [mountVirtio, setMountVirtio] = useState(true);
   const [isoInfo, setIsoInfo] = useState(null);
@@ -22,13 +27,19 @@ export default function CreateVmModal({ onClose, onCreated, sysInfo }) {
   const [creating, setCreating] = useState(false);
   const [err, setErr] = useState('');
 
-  const applyPreset = (key) => {
-    setPreset(key);
-    const p = PRESET_MAP[key];
-    setAutoBalance(false);
-    setRamMB(p.ramMB);
-    setCpuCores(Math.min(p.cpuCores, sysInfo?.cpuCount || 8));
-    setDiskGB(p.diskGB);
+  const applyProfile = (profileId) => {
+    setResourceProfile(profileId);
+    setAutoBalance(true);
+    const p = presets[profileId];
+    if (p) {
+      setRamMB(p.ramMB);
+      setCpuCores(p.cpuCores);
+    }
+  };
+
+  const handleOsSelect = (id) => {
+    setOsType(id);
+    setStorageController(id === 'ubuntu' ? 'virtio-scsi' : 'sata');
   };
 
   const handlePickIso = async () => {
@@ -74,11 +85,13 @@ export default function CreateVmModal({ onClose, onCreated, sysInfo }) {
         name: defaultName,
         osType,
         arch: isoInfo?.detectedArch || (sysInfo?.isAppleSilicon ? 'arm64' : 'x64'),
-        preset,
+        resourceProfile,
         autoBalance,
         ramMB,
         cpuCores,
         diskGB,
+        storageController,
+        safeInstallMode,
         isoPath: isoInfo?.path || '',
         isoSha256: isoInfo?.sha256 || '',
         uefiEnabled: true,
@@ -96,24 +109,24 @@ export default function CreateVmModal({ onClose, onCreated, sysInfo }) {
 
   return (
     <div className="modal-backdrop">
-      <div className="modal-panel" style={{ maxWidth: 660, padding: '22px 26px' }}>
+      <div className="modal-panel" style={{ maxWidth: 680, padding: '22px 26px', maxHeight: '92vh', overflowY: 'auto' }}>
         <h2 style={{ margin: '0 0 3px', fontSize: 18, fontWeight: 700 }}>Create New Virtual Machine</h2>
-        <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginBottom: 18 }}>
-          Choose an operating system and customize your hardware resources
+        <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginBottom: 16 }}>
+          Thin-provisioned expanding SSD disk • Native SATA/AHCI setup • Dynamic macOS CPU/RAM balancing
         </div>
 
-        {/* OPERATING SYSTEM (Figure 6) */}
+        {/* OPERATING SYSTEM */}
         <div style={{ fontSize: 10.5, fontWeight: 700, letterSpacing: '0.06em', color: 'var(--text-muted)', marginBottom: 8 }}>
           OPERATING SYSTEM
         </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10, marginBottom: 16 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10, marginBottom: 14 }}>
           {[
             {
               id: 'windows11',
               title: 'Windows 11',
-              badge: 'UEFI + TPM 2.0 Auto',
+              badge: 'SATA/AHCI Auto',
               tag: '(Recommended)',
-              desc: 'Optimal for modern Windows apps, security & gaming',
+              desc: 'Boots Setup cleanly without Load Driver errors',
               icon: <WindowsIcon size={20} />
             },
             {
@@ -133,12 +146,11 @@ export default function CreateVmModal({ onClose, onCreated, sysInfo }) {
             return (
               <div
                 key={card.id}
-                onClick={() => setOsType(card.id)}
+                onClick={() => handleOsSelect(card.id)}
                 className="glass-card"
                 style={{
                   padding: 12,
                   cursor: 'pointer',
-                  position: 'relative',
                   border: active ? '1.5px solid #0A84FF' : '1px solid var(--border-subtle)',
                   background: active ? 'rgba(10, 132, 255, 0.14)' : 'var(--bg-card)'
                 }}
@@ -163,20 +175,20 @@ export default function CreateVmModal({ onClose, onCreated, sysInfo }) {
           })}
         </div>
 
-        {/* PRESET OPTIMIZATIONS (Figure 6) */}
+        {/* USAGE PROFILES */}
         <div style={{ fontSize: 10.5, fontWeight: 700, letterSpacing: '0.06em', color: 'var(--text-muted)', marginBottom: 8 }}>
-          PRESET OPTIMIZATIONS
+          COMPUTER USAGE PROFILE
         </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10, marginBottom: 16 }}>
-          {Object.entries(PRESET_MAP).map(([id, p]) => {
-            const active = preset === id;
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10, marginBottom: 14 }}>
+          {PROFILE_OPTIONS.map((p) => {
+            const active = autoBalance && resourceProfile === p.id;
             return (
               <button
-                key={id}
+                key={p.id}
                 className="btn"
-                onClick={() => applyPreset(id)}
+                onClick={() => applyProfile(p.id)}
                 style={{
-                  justifyContent: 'flex-start',
+                  justifyContent: 'center',
                   borderColor: active ? '#0A84FF' : 'var(--border-subtle)',
                   background: active ? 'rgba(10, 132, 255, 0.18)' : 'var(--bg-card)'
                 }}
@@ -187,10 +199,10 @@ export default function CreateVmModal({ onClose, onCreated, sysInfo }) {
           })}
         </div>
 
-        {/* HARDWARE ALLOCATION (Figure 6) */}
+        {/* HARDWARE ALLOCATION */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
           <div style={{ fontSize: 10.5, fontWeight: 700, letterSpacing: '0.06em', color: 'var(--text-muted)' }}>
-            HARDWARE ALLOCATION
+            HARDWARE ALLOCATION ({physMax} PHYSICAL CORES DETECTED)
           </div>
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: 'var(--text-secondary)', cursor: 'pointer' }}>
             <input
@@ -199,54 +211,52 @@ export default function CreateVmModal({ onClose, onCreated, sysInfo }) {
               onChange={(e) => {
                 const next = e.target.checked;
                 setAutoBalance(next);
-                if (next && sysInfo?.autoBalanced) {
-                  setRamMB(sysInfo.autoBalanced.ramMB);
-                  setCpuCores(sysInfo.autoBalanced.cpuCores);
-                }
+                if (next) applyProfile(resourceProfile === 'manual' ? 'balanced' : resourceProfile);
+                else setResourceProfile('manual');
               }}
             />
             Automatic (Recommended)
           </label>
         </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 14, marginBottom: 16 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 14, marginBottom: 14 }}>
           <div>
             <div className="tabular" style={{ fontSize: 12.5, fontWeight: 600 }}>RAM: {Math.round(ramMB / 1024)} GB</div>
             <input
               type="range"
               className="apple-slider"
               min={4096}
-              max={16384}
+              max={24576}
               step={2048}
               disabled={autoBalance}
               value={ramMB}
-              onChange={(e) => { setAutoBalance(false); setRamMB(Number(e.target.value)); }}
+              onChange={(e) => { setAutoBalance(false); setResourceProfile('manual'); setRamMB(Number(e.target.value)); }}
             />
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10.5, color: 'var(--text-muted)' }}>
               <span>4 GB</span>
-              <span>16 GB</span>
+              <span>24 GB</span>
             </div>
           </div>
 
           <div>
-            <div className="tabular" style={{ fontSize: 12.5, fontWeight: 600 }}>CPU: {cpuCores} Cores</div>
+            <div className="tabular" style={{ fontSize: 12.5, fontWeight: 600 }}>CPU: {cpuCores} Physical Cores</div>
             <input
               type="range"
               className="apple-slider"
-              min={1}
-              max={Math.max(8, sysInfo?.cpuCount || 8)}
+              min={2}
+              max={Math.max(2, physMax)}
               step={1}
               disabled={autoBalance}
               value={cpuCores}
-              onChange={(e) => { setAutoBalance(false); setCpuCores(Number(e.target.value)); }}
+              onChange={(e) => { setAutoBalance(false); setResourceProfile('manual'); setCpuCores(Number(e.target.value)); }}
             />
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10.5, color: 'var(--text-muted)' }}>
-              <span>1</span>
-              <span>{Math.max(8, sysInfo?.cpuCount || 8)} Cores</span>
+              <span>2</span>
+              <span>{physMax} Cores</span>
             </div>
           </div>
 
           <div>
-            <div className="tabular" style={{ fontSize: 12.5, fontWeight: 600 }}>Disk: {diskGB} GB</div>
+            <div className="tabular" style={{ fontSize: 12.5, fontWeight: 600 }}>Thin Disk: {diskGB} GB Max</div>
             <input
               type="range"
               className="apple-slider"
@@ -265,19 +275,53 @@ export default function CreateVmModal({ onClose, onCreated, sysInfo }) {
 
         {/* CONFIGURATION OPTIONS */}
         <div style={{ fontSize: 10.5, fontWeight: 700, letterSpacing: '0.06em', color: 'var(--text-muted)', marginBottom: 8 }}>
-          CONFIGURATION OPTIONS
+          STORAGE, DRIVERS &amp; INSTALLER ISO
         </div>
         <div className="glass-card" style={{ padding: '11px 14px', display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
             <div>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>Express Setup &amp; Auto-Mount VirtIO Drivers</div>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>Storage Controller &amp; Auto-Mount VirtIO</div>
               <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                Attaches VirtIO ISO (load <code>vioscsi\w11\amd64</code>, <code>NetKVM\w11\amd64</code>, <code>Balloon\w11\amd64</code>) and HyperDesk Tools.
+                {osType === 'windows11'
+                  ? 'SATA/AHCI detects Windows 11 disks with zero Load Driver prompts; VirtIO adds network & ballooning post-install.'
+                  : 'VirtIO ISO attaches on a separate CD slot for guest drivers.'}
               </div>
             </div>
-            <div className={`mac-switch ${mountVirtio ? 'on' : ''}`} onClick={() => { setMountVirtio(!mountVirtio); setExpressSetup(!mountVirtio); }}>
-              <div className="mac-switch-knob" />
-            </div>
+            <select
+              value={storageController}
+              onChange={(e) => setStorageController(e.target.value)}
+              style={{
+                background: 'rgba(15, 18, 25, 0.85)',
+                color: '#fff',
+                border: '1px solid var(--border-subtle)',
+                borderRadius: 8,
+                padding: '5px 8px',
+                fontSize: 12
+              }}
+            >
+              <option value="sata">SATA / AHCI (Recommended)</option>
+              <option value="nvme">NVMe SSD</option>
+              <option value="virtio-scsi">VirtIO-SCSI (Advanced)</option>
+            </select>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, fontSize: 12 }}>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={mountVirtio}
+                onChange={(e) => { setMountVirtio(e.target.checked); setExpressSetup(e.target.checked); }}
+              />
+              Attach VirtIO Drivers &amp; HyperDesk Tools CD
+            </label>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer', color: 'var(--text-secondary)' }}>
+              <input
+                type="checkbox"
+                checked={safeInstallMode}
+                onChange={(e) => setSafeInstallMode(e.target.checked)}
+              />
+              Safe Install Mode
+            </label>
           </div>
 
           <div
@@ -298,7 +342,7 @@ export default function CreateVmModal({ onClose, onCreated, sysInfo }) {
                   </div>
                   {sysInfo?.arch && isoInfo.detectedArch && isoInfo.detectedArch !== sysInfo.arch && (
                     <div style={{ fontSize: 11, color: '#ff9f0a', marginTop: 3 }}>
-                      Architecture mismatch: this Mac is {sysInfo.arch === 'arm64' ? 'Apple Silicon (arm64)' : 'Intel (x64)'}, while the ISO appears to be {isoInfo.detectedArch}. Select the matching ISO for full speed.
+                      Architecture mismatch: this Mac is {sysInfo.arch === 'arm64' ? 'Apple Silicon (arm64)' : 'Intel (x64)'}, while the ISO appears to be {isoInfo.detectedArch}.
                     </div>
                   )}
                   {isoInfo.warningMessage && (

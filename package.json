@@ -15,9 +15,10 @@
     "start": "npm run build:ui && electron .",
     "start:dev": "ELECTRON_DEV=1 electron .",
     "build:dir": "npm run build:ui && npm run build:iso && electron-builder --mac dir",
-    "build:dmg": "npm run build:ui && npm run build:iso && electron-builder --mac dmg --x64 --publish never && electron-builder --mac dmg --arm64 --publish never"
+    "build:dmg": "npm run build:ui && npm run build:iso && electron-builder --mac dmg zip --x64 --publish never && electron-builder --mac dmg zip --arm64 --publish never && node scripts/generate-latest-mac.js"
   },
   "dependencies": {
+    "electron-updater": "^6.8.11",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },
@@ -32,6 +33,14 @@
     "productName": "HyperDesk",
     "copyright": "Copyright © 2026 HyperDesk. Free Forever & Open Source.",
     "compression": "normal",
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "jawedmudassir11-bit",
+        "repo": "Mudassar-Parallel-Dexter",
+        "releaseType": "release"
+      }
+    ],
     "afterSign": "scripts/after-sign.js",
     "directories": {
       "output": "dist",
@@ -70,6 +79,7 @@
     "mac": {
       "category": "public.app-category.developer-tools",
       "icon": "assets/icon.icns",
+      "artifactName": "HyperDesk-${arch}-mac.${ext}",
       "hardenedRuntime": true,
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.plist",
@@ -78,7 +88,17 @@
       "target": [
         {
           "target": "dmg",
-          "arch": ["x64", "arm64"]
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
         }
       ],
       "extendInfo": {

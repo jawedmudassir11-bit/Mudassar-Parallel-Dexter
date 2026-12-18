@@ -46,3 +46,17 @@ test('inspectIsoQuick validates a real ISO-9660 image and detects truncation', (
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('appendVmLogWithRotation caps VM log size cleanly and rolls to .1', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'log-rot-'));
+  const logPath = path.join(tmpDir, 'test-vm.log');
+  try {
+    vmStore.appendVmLogWithRotation(logPath, 'A'.repeat(600), 1000);
+    vmStore.appendVmLogWithRotation(logPath, 'B'.repeat(500), 1000);
+    assert.ok(fs.existsSync(`${logPath}.1`));
+    assert.equal(fs.readFileSync(`${logPath}.1`, 'utf8').length, 600);
+    assert.equal(fs.readFileSync(logPath, 'utf8').length, 500);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

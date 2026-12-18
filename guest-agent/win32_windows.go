@@ -291,6 +291,9 @@ func InjectInputEvent(ev InputEvent) {
 	switch ev.Kind {
 	case "mousemove":
 		_, _, _ = procSetCursorPos.Call(clampCoord(ev.X), clampCoord(ev.Y))
+	case "relmousemove":
+		in := mouseInput{Type: 0, Dx: int32(ev.X), Dy: int32(ev.Y), DwFlags: 0x0001}
+		_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
 	case "mousedown", "mouseup":
 		_, _, _ = procSetCursorPos.Call(clampCoord(ev.X), clampCoord(ev.Y))
 		var flag uint32

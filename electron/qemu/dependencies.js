@@ -7,10 +7,12 @@ const https = require('https');
 const { spawn } = require('child_process');
 
 const SEARCH_BIN_DIRS = [
-  '/opt/homebrew/bin',
-  '/usr/local/bin',
   '/opt/local/bin',
   '/opt/local/sbin',
+  '/opt/homebrew/bin',
+  '/opt/homebrew/sbin',
+  '/usr/local/bin',
+  '/usr/local/sbin',
   '/usr/bin',
   '/bin',
   '/usr/sbin',
@@ -18,17 +20,26 @@ const SEARCH_BIN_DIRS = [
 ];
 
 const EDK2_SHARE_DIRS = [
+  '/opt/local/share/qemu',
   '/opt/homebrew/share/qemu',
-  '/usr/local/share/qemu',
-  '/opt/local/share/qemu'
+  '/usr/local/share/qemu'
+];
+
+const SMBD_CANDIDATES = [
+  '/opt/local/sbin/smbd',
+  '/opt/homebrew/sbin/smbd',
+  '/usr/local/sbin/smbd'
 ];
 
 const VIRTIO_DOWNLOAD_URL =
   'https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso';
 
-const MIN_VIRTIO_ISO_BYTES = 50 * 1024 * 1024; // 50 MB minimum; valid virtio-win.iso is ~700-850 MB
-const MAX_VIRTIO_ISO_BYTES = 2 * 1024 ** 3; // 2 GB upper sanity cap to catch accidental 9 GB Windows ISOs
+const MIN_VIRTIO_ISO_BYTES = 50 * 1024 * 1024;
+const MAX_VIRTIO_ISO_BYTES = 2 * 1024 ** 3;
 const DOWNLOAD_IDLE_TIMEOUT_MS = 30000;
+
+const MACPORTS_LOCK_RECOVERY_CMD =
+  'ps aux | grep port; sudo rm -f /opt/local/var/macports/registry/.registry.lock && sudo /opt/local/bin/port selfupdate && sudo /opt/local/bin/port install qemu swtpm';
 
 function appendLog(onLog, msg) {
   if (!onLog || msg == null) return;
@@ -42,9 +53,9 @@ function getEnrichedPath(basePath = process.env.PATH || '') {
   return Array.from(new Set(combined)).join(':');
 }
 
-function resolveBinary(name) {
+function resolveBinary(name, extraDirs = []) {
   const dirs = Array.from(
-    new Set([...SEARCH_BIN_DIRS, ...(process.env.PATH || '').split(':').filter(Boolean)])
+    new Set([...extraDirs, ...SEARCH_BIN_DIRS, ...(process.env.PATH || '').split(':').filter(Boolean)])
   );
   for (const dir of dirs) {
     const candidate = path.join(dir, name);
@@ -53,6 +64,19 @@ function resolveBinary(name) {
       if (fs.statSync(candidate).isFile()) {
         return candidate;
       }
+    } catch {
+      // continue
+    }
+  }
+  return null;
+}
+
+function resolveSmbdBinary(candidates = SMBD_CANDIDATES) {
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      if (fs.statSync(candidate).isFile()) return candidate;
     } catch {
       // continue
     }
@@ -90,7 +114,7 @@ function findEdk2FirmwarePaths() {
   const pick = (filenames) =>
     findFirstExisting(dirs.flatMap((d) => filenames.map((n) => path.join(d, n))));
 
-  const x64Code = pick(['edk2-x86_64-code.fd', 'edk2-x86_64-secure-code.fd', 'OVMF_CODE.fd']);
+  const x64Code = pick(['edk2-x86_64-code.fd', 'OVMF_CODE.fd']);
   const x64Vars = pick(['edk2-i386-vars.fd', 'edk2-x86_64-vars.fd', 'OVMF_VARS.fd']);
   const arm64Code = pick(['edk2-aarch64-code.fd', 'QEMU_EFI.fd']);
   const arm64Vars = pick(['edk2-arm-vars.fd', 'edk2-aarch64-vars.fd', 'QEMU_VARS.fd']);
@@ -124,13 +148,36 @@ function resolveVirtioIsoPath() {
   return bundled || null;
 }
 
+function detectMacPortsLockNotice(outputText = '') {
+  const txt = String(outputText || '');
+  if (/Waiting for lock on[^\n]*\.registry\.lock/i.test(txt)) {
+    return {
+      locked: true,
+      message:
+        'MacPorts is waiting for its registry lock (another port sync/install is running in the background). Wait 1–2 minutes; if it stays stuck, use the stale-lock recovery command below.',
+      recoveryCommand: MACPORTS_LOCK_RECOVERY_CMD
+    };
+  }
+  return null;
+}
+
 function buildManualInstallCommand(deps) {
+  const arch = deps?.arch || (os.arch() === 'arm64' ? 'arm64' : 'x64');
+  const isIntel = arch === 'x64';
   const commands = [];
   const needQemuOrSwtpm = !deps?.qemu || !deps?.qemuImg || !deps?.swtpm || !deps?.uefiFirmware;
 
   if (needQemuOrSwtpm) {
-    if (deps?.port && !deps?.brew) {
-      commands.push('sudo port install qemu swtpm');
+    if (isIntel) {
+      if (deps?.port) {
+        commands.push('sudo /opt/local/bin/port install qemu swtpm');
+      } else {
+        commands.push(
+          'xcode-select --install || true; echo "Install MacPorts .pkg from https://www.macports.org/install.php then run:"; sudo /opt/local/bin/port install qemu swtpm'
+        );
+      }
+    } else if (deps?.port && !deps?.brew) {
+      commands.push('sudo /opt/local/bin/port install qemu swtpm');
     } else if (deps?.brew) {
       commands.push('brew install qemu swtpm');
     } else {
@@ -152,42 +199,64 @@ function buildManualInstallCommand(deps) {
   }
 
   if (commands.length === 0) {
-    return deps?.packageManager === 'port' ? 'sudo port upgrade qemu swtpm' : 'brew upgrade qemu swtpm';
+    return isIntel || deps?.packageManager === 'port'
+      ? 'sudo /opt/local/bin/port upgrade qemu swtpm'
+      : 'brew upgrade qemu swtpm';
   }
   return commands.join(' && ');
 }
 
-function checkDependencies() {
-  const arch = os.arch() === 'arm64' ? 'arm64' : 'x64';
-  const brew = resolveBinary('brew');
-  const port = resolveBinary('port');
-  const qemuX64 = resolveBinary('qemu-system-x86_64');
-  const qemuArm64 = resolveBinary('qemu-system-aarch64');
-  const qemu = arch === 'arm64' ? qemuArm64 || qemuX64 : qemuX64 || qemuArm64;
-  const qemuImg = resolveBinary('qemu-img');
-  const swtpm = resolveBinary('swtpm');
-  const fw = findEdk2FirmwarePaths();
+function resolveDependenciesWithOverrides(opts = {}) {
+  const hostArch = opts.arch || (os.arch() === 'arm64' ? 'arm64' : 'x64');
+  const findBin = opts.resolveBinary || resolveBinary;
+  const findSmbd = opts.resolveSmbd || resolveSmbdBinary;
+  const fwFinder = opts.findEdk2FirmwarePaths || findEdk2FirmwarePaths;
+  const virtioFinder = opts.resolveVirtioIsoPath || resolveVirtioIsoPath;
+
+  const brew = findBin('brew');
+  const port = findBin('port');
+  const qemuX64 = findBin('qemu-system-x86_64');
+  const qemuArm64 = findBin('qemu-system-aarch64');
+  const qemu = hostArch === 'arm64' ? qemuArm64 || qemuX64 : qemuX64 || qemuArm64;
+  const qemuImg = findBin('qemu-img');
+  const swtpm = findBin('swtpm');
+  const smbd = findSmbd();
+  const fw = fwFinder();
   const uefiFirmware =
-    arch === 'arm64'
+    hostArch === 'arm64'
       ? fw.arm64Ready
         ? fw.arm64Code
         : null
       : fw.x64Ready
       ? fw.x64Code
       : null;
-  const virtioIso = resolveVirtioIsoPath();
+  const virtioIso = virtioFinder();
 
+  // Homebrew 7.0 moved Intel Macs to Tier 3 and recommends MacPorts
+  const packageManager = hostArch === 'x64' ? (port || !brew ? 'port' : 'brew') : brew ? 'brew' : 'port';
+  const needsMacPortsInstall = hostArch === 'x64' && !port && (!qemu || !qemuImg || !swtpm || !uefiFirmware);
   const allReady = Boolean(qemu && qemuImg && swtpm && uefiFirmware && virtioIso);
+
   const summary = {
-    arch,
+    arch: hostArch,
+    isIntel: hostArch === 'x64',
     brew,
     port,
-    packageManager: brew ? 'brew' : port ? 'port' : 'brew',
+    packageManager,
+    needsMacPortsInstall,
+    macPortsUrl: 'https://www.macports.org/install.php',
+    macPortsLockRecoveryCmd: MACPORTS_LOCK_RECOVERY_CMD,
     qemu,
     qemuX64,
     qemuArm64,
     qemuImg,
     swtpm,
+    smbd,
+    smbdNotice: smbd
+      ? null
+      : packageManager === 'port'
+      ? 'Optional Shared Folders SMB server (smbd) not installed — VMs still boot normally with NAT networking. Install later: sudo /opt/local/bin/port install samba4'
+      : 'Optional Shared Folders SMB server (smbd) not installed — VMs still boot normally with NAT networking. Install later: brew install samba',
     uefiFirmware,
     uefiDetails: fw,
     virtioIso,
@@ -198,8 +267,12 @@ function checkDependencies() {
   return summary;
 }
 
+function checkDependencies() {
+  return resolveDependenciesWithOverrides();
+}
+
 async function checkInternetConnectivity() {
-  for (const host of ['fedorapeople.org', 'github.com', 'formulae.brew.sh']) {
+  for (const host of ['fedorapeople.org', 'github.com', 'www.macports.org']) {
     try {
       await dns.promises.lookup(host);
       return true;
@@ -474,7 +547,9 @@ function downloadViaCurlFallback(url, destPath, onProgress, onLog, options = {})
       }
       if (code !== 0) {
         unlinkQuietly(tmpPath);
-        return reject(new Error(`curl download failed (exit ${code}): ${errTail.trim().split('\n').pop() || 'network error'}`));
+        return reject(
+          new Error(`curl download failed (exit ${code}): ${errTail.trim().split('\n').pop() || 'network error'}`)
+        );
       }
       try {
         verifyDownloadedSize(tmpPath, minBytes);
@@ -517,7 +592,13 @@ async function downloadFileWithProgress(url, destPath, onProgress, onLog, option
   }
 }
 
-async function downloadVirtioIso({ targetPath = getAppSupportVirtioPath(), url = VIRTIO_DOWNLOAD_URL, onProgress, onLog, options } = {}) {
+async function downloadVirtioIso({
+  targetPath = getAppSupportVirtioPath(),
+  url = VIRTIO_DOWNLOAD_URL,
+  onProgress,
+  onLog,
+  options
+} = {}) {
   if (isInstalling && options?.allowConcurrent !== true) {
     throw new Error('A component download is already in progress.');
   }
@@ -576,7 +657,7 @@ function cancelDependencyInstall() {
   return false;
 }
 
-async function installMissingDependencies({ onLog, onProgress } = {}) {
+async function installMissingDependencies({ onLog, onProgress, onLockNotice } = {}) {
   if (isInstalling) {
     throw new Error('A dependency installation is already in progress.');
   }
@@ -590,7 +671,9 @@ async function installMissingDependencies({ onLog, onProgress } = {}) {
 
     const online = await checkInternetConnectivity();
     if (!online) {
-      throw new Error('No internet connection detected. Connect to Wi-Fi/Ethernet and retry (or select a local virtio-win.iso).');
+      throw new Error(
+        'No internet connection detected. Connect to Wi-Fi/Ethernet and retry (or select a local virtio-win.iso).'
+      );
     }
 
     // 1. Download virtio-win.iso with live progress & curl fallback if missing
@@ -604,6 +687,54 @@ async function installMissingDependencies({ onLog, onProgress } = {}) {
     // 2. Install QEMU & swtpm if any core virtualization binary or firmware is missing
     const needQemuOrSwtpm = !initial.qemu || !initial.qemuImg || !initial.swtpm || !initial.uefiFirmware;
     if (needQemuOrSwtpm) {
+      if (initial.isIntel) {
+        if (initial.port) {
+          appendLog(onLog, 'Intel Mac + MacPorts detected — opening Terminal to run: sudo /opt/local/bin/port install qemu swtpm');
+          const portCmd =
+            '/opt/local/bin/port version >/dev/null 2>&1 && ' +
+            'sudo /opt/local/bin/port install qemu swtpm && ' +
+            'echo "HyperDesk dependencies ready! You can return to HyperDesk."';
+          const osa = `tell application "Terminal"\nactivate\ndo script ${JSON.stringify(portCmd)}\nend tell`;
+          await new Promise((resolve, reject) => {
+            const t = spawn('/usr/bin/osascript', ['-e', osa], { stdio: 'pipe' });
+            t.on('error', reject);
+            t.on('exit', (code) =>
+              code === 0
+                ? resolve()
+                : reject(
+                    new Error(
+                      `Could not open Terminal automatically (osascript ${code}). Use Copy Manual Command instead.`
+                    )
+                  )
+            );
+          });
+          onLockNotice?.({
+            locked: false,
+            message:
+              'Terminal opened for MacPorts installation. If MacPorts displays "Waiting for lock on .../.registry.lock", initial sync is running — wait 1–2 minutes or use the stale-lock recovery command.',
+            recoveryCommand: MACPORTS_LOCK_RECOVERY_CMD
+          });
+          return { ok: true, launchedTerminal: true, manager: 'port', deps: checkDependencies() };
+        }
+
+        // Intel Mac without MacPorts installed: instruct user cleanly (do NOT run Homebrew script on Intel)
+        const updated = checkDependencies();
+        appendLog(
+          onLog,
+          'Intel Mac requires MacPorts (Homebrew 7.0 moved Intel to Tier 3).\n' +
+            '1) Run: xcode-select --install\n' +
+            '2) Install MacPorts .pkg from https://www.macports.org/install.php\n' +
+            '3) Run: sudo /opt/local/bin/port install qemu swtpm'
+        );
+        return {
+          ok: false,
+          launchedTerminal: false,
+          needsMacPortsInstall: true,
+          deps: updated
+        };
+      }
+
+      // Apple Silicon Mac: prefer Homebrew, fallback to MacPorts or Homebrew bootstrap Terminal
       if (initial.brew) {
         appendLog(onLog, `Running ${initial.brew} install qemu swtpm ...`);
         await new Promise((resolve, reject) => {
@@ -620,8 +751,13 @@ async function installMissingDependencies({ onLog, onProgress } = {}) {
               child.kill('SIGTERM');
             } catch {}
           };
-          child.stdout.on('data', (d) => onLog?.(d.toString()));
-          child.stderr.on('data', (d) => onLog?.(d.toString()));
+          const handleOutput = (txt) => {
+            const lockNotice = detectMacPortsLockNotice(txt);
+            if (lockNotice) onLockNotice?.(lockNotice);
+            onLog?.(txt);
+          };
+          child.stdout.on('data', (d) => handleOutput(d.toString()));
+          child.stderr.on('data', (d) => handleOutput(d.toString()));
           child.on('error', reject);
           child.on('exit', (code) => {
             activeCancelFn = null;
@@ -630,8 +766,9 @@ async function installMissingDependencies({ onLog, onProgress } = {}) {
           });
         });
       } else if (initial.port) {
-        appendLog(onLog, 'MacPorts detected — opening macOS Terminal to run: sudo port install qemu swtpm');
-        const portCmd = 'sudo port install qemu swtpm && echo "HyperDesk dependencies ready! You can return to HyperDesk."';
+        appendLog(onLog, 'MacPorts detected — opening Terminal to run: sudo /opt/local/bin/port install qemu swtpm');
+        const portCmd =
+          'sudo /opt/local/bin/port install qemu swtpm && echo "HyperDesk dependencies ready! You can return to HyperDesk."';
         const osa = `tell application "Terminal"\nactivate\ndo script ${JSON.stringify(portCmd)}\nend tell`;
         await new Promise((resolve, reject) => {
           const t = spawn('/usr/bin/osascript', ['-e', osa], { stdio: 'pipe' });
@@ -642,9 +779,9 @@ async function installMissingDependencies({ onLog, onProgress } = {}) {
               : reject(new Error(`Could not open Terminal automatically (osascript ${code}). Use Copy Manual Command instead.`))
           );
         });
-        return { ok: true, launchedTerminal: true, deps: checkDependencies() };
+        return { ok: true, launchedTerminal: true, manager: 'port', deps: checkDependencies() };
       } else {
-        appendLog(onLog, 'Homebrew/MacPorts not found — opening macOS Terminal to install Homebrew + qemu + swtpm...');
+        appendLog(onLog, 'Homebrew not found on Apple Silicon — opening macOS Terminal to install Homebrew + qemu + swtpm...');
         const installCmd =
           '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" && ' +
           '(test -x /opt/homebrew/bin/brew && eval "$(/opt/homebrew/bin/brew shellenv)" || eval "$(/usr/local/bin/brew shellenv)") && ' +
@@ -659,7 +796,7 @@ async function installMissingDependencies({ onLog, onProgress } = {}) {
               : reject(new Error(`Could not open Terminal automatically (osascript ${code}). Use Copy Manual Command instead.`))
           );
         });
-        return { ok: true, launchedTerminal: true, deps: checkDependencies() };
+        return { ok: true, launchedTerminal: true, manager: 'brew', deps: checkDependencies() };
       }
     }
 
@@ -674,15 +811,20 @@ async function installMissingDependencies({ onLog, onProgress } = {}) {
 module.exports = {
   SEARCH_BIN_DIRS,
   EDK2_SHARE_DIRS,
+  SMBD_CANDIDATES,
   VIRTIO_DOWNLOAD_URL,
   MIN_VIRTIO_ISO_BYTES,
   MAX_VIRTIO_ISO_BYTES,
+  MACPORTS_LOCK_RECOVERY_CMD,
   getEnrichedPath,
   resolveBinary,
+  resolveSmbdBinary,
   findEdk2FirmwarePaths,
   getAppSupportVirtioPath,
   resolveVirtioIsoPath,
+  detectMacPortsLockNotice,
   buildManualInstallCommand,
+  resolveDependenciesWithOverrides,
   checkDependencies,
   checkInternetConnectivity,
   downloadFileWithProgress,

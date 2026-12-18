@@ -23,6 +23,8 @@ const { promisify } = require('util');
 const engine = require('./qemu/engine');
 const vmStore = require('./qemu/vmStore');
 const deps = require('./qemu/dependencies');
+const { DualModeUpdater } = require('./updater');
+const { ThermalGuard } = require('./qemu/thermalGuard');
 const { QmpClient } = require('./qemu/qmpClient');
 const { VncClient } = require('./qemu/vncClient');
 const { CoherenceBridge, mapGuestToHost } = require('./tools/coherenceBridge');
@@ -47,6 +49,7 @@ const ALLOWED_EXTERNAL_HOSTS = new Set([
 ]);
 
 const runtimes = new Map(); // vmId -> runtime record
+const childPids = new Map(); // pid -> { vmId, kind }
 const coherenceWindows = new Map(); // `${vmId}:${hwnd}` -> BrowserWindow
 const coherenceLatestFrames = new Map(); // `${vmId}:${hwnd}` -> latest FrameDelta
 let mainWindow = null;
@@ -56,8 +59,114 @@ let trayPopover = null;
 let clipboardTimer = null;
 let lastMacClipboard = '';
 let telemetryTimer = null;
+let currentTelemetryIntervalMs = 1500;
 let isQuittingApp = false;
+let isApplyingUpdate = false;
 let latestUpdateResult = null;
+let appUpdater = null;
+let thermalGuard = null;
+
+function registerChildPid(proc, vmId, kind) {
+  const pid = proc?.pid;
+  if (!pid || pid <= 1) return;
+  childPids.set(pid, { vmId, kind, proc });
+}
+
+function unregisterChildPid(pid) {
+  if (!pid) return;
+  childPids.delete(pid);
+  thermalGuard?.forgetPid(pid);
+}
+
+function reapAllTrackedChildren() {
+  for (const [pid, meta] of childPids.entries()) {
+    try {
+      if (meta.proc && meta.proc.exitCode === null) {
+        meta.proc.kill('SIGTERM');
+      } else {
+        process.kill(pid, 'SIGTERM');
+      }
+    } catch {
+      // ignore exited PID
+    }
+    childPids.delete(pid);
+  }
+}
+
+function syncGuestClockBestEffort(gaSockPath) {
+  if (!gaSockPath || !fs.existsSync(gaSockPath)) return;
+  try {
+    const sock = net.createConnection(gaSockPath);
+    const timer = setTimeout(() => {
+      try {
+        sock.destroy();
+      } catch {}
+    }, 1200);
+    sock.once('connect', () => {
+      const payload = {
+        execute: 'guest-set-time',
+        arguments: { time: Math.floor(Date.now() * 1000000) }
+      };
+      sock.write(`${JSON.stringify(payload)}\n`);
+      setTimeout(() => {
+        clearTimeout(timer);
+        try {
+          sock.end();
+        } catch {}
+      }, 250);
+    });
+    sock.on('error', () => clearTimeout(timer));
+  } catch {
+    // non-fatal if QGA service is not installed in guest
+  }
+}
+
+function syncTelemetryAndVncRates(policy) {
+  if (!policy) return;
+  for (const rt of runtimes.values()) {
+    if (rt.vnc && rt.status === 'running') {
+      rt.vnc.setRefreshInterval(policy.viewerRefreshMs, policy.windowHiddenOrMinimized);
+    }
+  }
+  if (policy.telemetryIntervalMs && policy.telemetryIntervalMs !== currentTelemetryIntervalMs) {
+    startTelemetryLoop(policy.telemetryIntervalMs);
+  }
+  const activePids = [...childPids.entries()]
+    .filter(([, meta]) => meta.kind === 'qemu')
+    .map(([pid]) => pid);
+  if (activePids.length > 0 && thermalGuard) {
+    thermalGuard.syncProcessQoS(activePids).catch(() => {});
+  }
+}
+
+function initThermalGuard() {
+  if (thermalGuard) return thermalGuard;
+  const store = vmStore.loadStore();
+  thermalGuard = new ThermalGuard({
+    powerMonitor,
+    onPolicyChange: (policy) => {
+      syncTelemetryAndVncRates(policy);
+      sendToAllRenderers('event:thermal-state', policy);
+    }
+  });
+  thermalGuard.update({ ecoMode: Boolean(store.ecoMode) });
+  thermalGuard.start();
+  return thermalGuard;
+}
+
+function refreshFocusAndVisibilityState() {
+  if (!thermalGuard) return;
+  const anyVisibleWin = [guestWindowModeWin, mainWindow].some(
+    (w) => w && !w.isDestroyed() && w.isVisible() && !w.isMinimized()
+  );
+  const focused = [guestWindowModeWin, mainWindow].some(
+    (w) => w && !w.isDestroyed() && w.isFocused()
+  );
+  thermalGuard.update({
+    windowFocused: focused,
+    windowHiddenOrMinimized: !anyVisibleWin && getActiveVmCount() > 0
+  });
+}
 
 function isDevMode() {
   return process.env.ELECTRON_DEV === '1';
@@ -99,12 +208,18 @@ function ensureRuntime(vmId) {
       coherence: null,
       stopTimer: null,
       vncRetryTimer: null,
+      vncRetryAttempt: 0,
+      balloonBytes: null,
+      balloonRamMB: 0,
       bootKeyTimers: [],
       toolsConnected: false,
       startMenuApps: [],
       cpuHistory: Array(18).fill(0),
       ramHistory: Array(18).fill(0),
-      fallbackNotice: null
+      fallbackNotice: null,
+      smbdNotice: null,
+      diagnostic: null,
+      autoPausedByHide: false
     });
   }
   return runtimes.get(vmId);
@@ -185,83 +300,41 @@ function publicRuntimeSnapshot(rt) {
     startMenuApps: rt.startMenuApps,
     cpuHistory: rt.cpuHistory,
     ramHistory: rt.ramHistory,
-    fallbackNotice: rt.fallbackNotice
+    fallbackNotice: rt.fallbackNotice,
+    smbdNotice: rt.smbdNotice,
+    diagnostic: rt.diagnostic
   };
 }
 
-function compareSemver(a = '0.0.0', b = '0.0.0') {
-  const pa = String(a).replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
-  const pb = String(b).replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
-  for (let i = 0; i < 3; i++) {
-    if ((pa[i] || 0) > (pb[i] || 0)) return 1;
-    if ((pa[i] || 0) < (pb[i] || 0)) return -1;
-  }
-  return 0;
+function getActiveVmCount() {
+  return [...runtimes.values()].filter(
+    (r) => r.status === 'running' || r.status === 'starting' || r.status === 'paused'
+  ).length;
 }
 
-function fetchLatestGithubRelease() {
-  return new Promise((resolve, reject) => {
-    const req = https.get(
-      'https://api.github.com/repos/jawedmudassir11-bit/Mudassar-Parallel-Dexter/releases/latest',
-      {
-        headers: {
-          'User-Agent': 'HyperDesk-UpdateChecker/1.0',
-          Accept: 'application/vnd.github+json'
-        },
-        timeout: 6000
-      },
-      (res) => {
-        let body = '';
-        res.on('data', (c) => { body += c.toString(); });
-        res.on('end', () => {
-          if (res.statusCode < 200 || res.statusCode >= 300) {
-            return reject(new Error(`GitHub API HTTP ${res.statusCode}`));
-          }
-          try {
-            resolve(JSON.parse(body));
-          } catch (e) {
-            reject(e);
-          }
-        });
-      }
-    );
-    req.on('timeout', () => {
-      req.destroy(new Error('Update check timed out'));
-    });
-    req.on('error', reject);
-  });
-}
-
-async function checkForUpdates() {
-  try {
-    const currentVersion = app.getVersion();
-    const rel = await fetchLatestGithubRelease();
-    const latestVersion = String(rel.tag_name || '').replace(/^v/i, '') || currentVersion;
-    const hasUpdate = compareSemver(latestVersion, currentVersion) > 0;
-    const hostSuffix = os.arch() === 'arm64' ? '-arm64.dmg' : '-x64.dmg';
-    const matchingAsset = (rel.assets || []).find(
-      (a) => a.name && a.name.toLowerCase().endsWith(hostSuffix)
-    );
-    latestUpdateResult = {
-      checked: true,
-      hasUpdate,
-      currentVersion,
-      latestVersion,
-      downloadUrl: matchingAsset?.browser_download_url || 'https://hyperdesk.is-a.dev',
-      releaseUrl: rel.html_url || 'https://hyperdesk.is-a.dev'
-    };
-    if (hasUpdate) {
-      sendToAllRenderers('event:update-available', latestUpdateResult);
+function initAppUpdater() {
+  if (appUpdater) return appUpdater;
+  appUpdater = new DualModeUpdater({
+    app,
+    vmStore,
+    getRunningVmCount: getActiveVmCount,
+    onUpdateAvailable: (info) => {
+      latestUpdateResult = info;
+      sendToAllRenderers('event:update-available', info);
+    },
+    onProgress: (prog) => sendToAllRenderers('event:update-progress', prog),
+    onState: (st) => {
+      if (st?.stage === 'installing') isApplyingUpdate = true;
+      sendToAllRenderers('event:update-state', st);
     }
-    return latestUpdateResult;
-  } catch (err) {
-    return {
-      checked: false,
-      hasUpdate: false,
-      currentVersion: app.getVersion(),
-      error: err.message
-    };
-  }
+  });
+  return appUpdater;
+}
+
+async function checkForUpdates(manual = false) {
+  const res = await initAppUpdater().checkForUpdates({ manual: Boolean(manual) });
+  latestUpdateResult = res;
+  return res;
 }
 
 async function warnIfLowDiskSpace(contextLabel) {
@@ -309,8 +382,15 @@ function createMainWindow() {
   });
 
   mainWindow.loadURL(getUiUrl(initialRoute));
+  mainWindow.on('focus', refreshFocusAndVisibilityState);
+  mainWindow.on('blur', refreshFocusAndVisibilityState);
+  mainWindow.on('minimize', refreshFocusAndVisibilityState);
+  mainWindow.on('restore', refreshFocusAndVisibilityState);
+  mainWindow.on('hide', refreshFocusAndVisibilityState);
+  mainWindow.on('show', refreshFocusAndVisibilityState);
   mainWindow.on('closed', () => {
     mainWindow = null;
+    refreshFocusAndVisibilityState();
   });
 }
 
@@ -341,8 +421,37 @@ function openOrFocusWindowMode(vmId) {
   });
 
   guestWindowModeWin.loadURL(getUiUrl(`/vm-window/${vmId}`));
+  const handleWindowHidePause = () => {
+    refreshFocusAndVisibilityState();
+    const store = vmStore.loadStore();
+    const vm = store.vms.find((v) => v.id === vmId);
+    const rt = ensureRuntime(vmId);
+    if (vm?.autoPauseIdle && rt.status === 'running' && rt.qmp && rt.qmp.connected && rt.viewMode !== 'coherence') {
+      rt.autoPausedByHide = true;
+      rt.qmp.pause().catch(() => {});
+      rt.status = 'paused';
+      sendToAllRenderers('event:vm-state', publicRuntimeSnapshot(rt));
+    }
+  };
+  const handleWindowShowResume = () => {
+    refreshFocusAndVisibilityState();
+    const rt = ensureRuntime(vmId);
+    if (rt.autoPausedByHide && rt.status === 'paused' && rt.qmp && rt.qmp.connected) {
+      rt.autoPausedByHide = false;
+      rt.qmp.resume().catch(() => {});
+      rt.status = 'running';
+      sendToAllRenderers('event:vm-state', publicRuntimeSnapshot(rt));
+    }
+  };
+  guestWindowModeWin.on('focus', refreshFocusAndVisibilityState);
+  guestWindowModeWin.on('blur', refreshFocusAndVisibilityState);
+  guestWindowModeWin.on('minimize', handleWindowHidePause);
+  guestWindowModeWin.on('hide', handleWindowHidePause);
+  guestWindowModeWin.on('restore', handleWindowShowResume);
+  guestWindowModeWin.on('show', handleWindowShowResume);
   guestWindowModeWin.on('closed', () => {
     guestWindowModeWin = null;
+    refreshFocusAndVisibilityState();
   });
   return guestWindowModeWin;
 }
@@ -461,6 +570,21 @@ function buildAppMenu() {
       label: app.name,
       submenu: [
         { role: 'about' },
+        {
+          label: 'Check for Updates...',
+          click: async () => {
+            const res = await checkForUpdates(true);
+            if (!res.hasUpdate && mainWindow && !mainWindow.isDestroyed()) {
+              dialog.showMessageBox(mainWindow, {
+                type: 'info',
+                title: 'HyperDesk Updates',
+                message: res.offline
+                  ? 'No Internet Connection'
+                  : `You're up to date (HyperDesk v${res.currentVersion})`
+              });
+            }
+          }
+        },
         { type: 'separator' },
         { role: 'services' },
         { type: 'separator' },
@@ -590,21 +714,42 @@ function toggleCoherenceForActiveVm() {
 
 async function cleanupOrphanedProcessesForVm(vmId) {
   if (!vmId) return;
-  try {
-    const { stdout } = await execFileAsync('/usr/bin/pgrep', ['-f', vmId]);
-    for (const pidStr of stdout.trim().split('\n')) {
-      const pid = parseInt(pidStr, 10);
-      if (Number.isFinite(pid) && pid > 1 && pid !== process.pid) {
-        try {
-          process.kill(pid, 'SIGTERM');
-        } catch {
-          // ignore
+  const paths = vmStore.getVmPaths(vmId);
+  const pids = new Set();
+
+  for (const cmd of [
+    ['/usr/bin/pgrep', ['-f', vmId]],
+    ['/usr/sbin/lsof', ['-t', paths.diskPath]]
+  ]) {
+    try {
+      const { stdout } = await execFileAsync(cmd[0], cmd[1]);
+      for (const line of stdout.trim().split('\n')) {
+        const pid = parseInt(line.trim(), 10);
+        if (Number.isFinite(pid) && pid > 1 && pid !== process.pid) {
+          pids.add(pid);
         }
       }
+    } catch {
+      // ignore non-zero exit when no locks/processes match
     }
-    await new Promise((r) => setTimeout(r, 250));
-  } catch {
-    // pgrep exits 1 when no orphans match
+  }
+
+  for (const pid of pids) {
+    try {
+      process.kill(pid, 'SIGTERM');
+    } catch {
+      // ignore
+    }
+  }
+  if (pids.size > 0) {
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  for (const sockFile of [paths.tpmSock, paths.qmpSock, paths.toolsSock, paths.gaSock]) {
+    try {
+      if (fs.existsSync(sockFile)) fs.unlinkSync(sockFile);
+    } catch {
+      // ignore
+    }
   }
 }
 
@@ -656,10 +801,16 @@ async function startVm(vmId) {
   if (!engineInfo.primaryQemu || !engineInfo.qemuImg) {
     throw new Error('QEMU is not installed. Please complete System Setup.');
   }
+  if (engineInfo.hostArch === 'x64' && vmArch === 'x64' && !engineInfo.hvfSupported) {
+    throw new Error('Apple Hypervisor Framework (HVF) is not available on this Mac.');
+  }
   const archFw = engineInfo.edk2ByArch?.[vmArch] || {
     codePath: engineInfo.edk2CodePath,
     varsPath: engineInfo.edk2VarsPath
   };
+  if (vm.uefiEnabled !== false && (!archFw.codePath || !archFw.varsPath)) {
+    throw new Error(archFw.error || `EDK II UEFI firmware pair missing/unreadable for ${vmArch}. Run System Setup or Reset UEFI.`);
+  }
 
   const existingDiskSize = (() => {
     try {
@@ -687,18 +838,19 @@ async function startVm(vmId) {
 
   rt.vncDisplay = await allocateFreeVncDisplay(vmId);
   rt.vncPort = 5900 + rt.vncDisplay;
+  rt.diagnostic = null;
+  rt.smbdNotice = !engineInfo.smbdBin ? depStatus.smbdNotice : null;
   rt.status = 'starting';
   sendToAllRenderers('event:vm-state', publicRuntimeSnapshot(rt));
 
-  for (const sockFile of [paths.tpmSock, paths.qmpSock, paths.toolsSock]) {
+  for (const sockFile of [paths.tpmSock, paths.qmpSock, paths.toolsSock, paths.gaSock]) {
     if (fs.existsSync(sockFile)) fs.unlinkSync(sockFile);
   }
 
   const vmLogPath = vmStore.getVmLogPath(vm.name);
-  fs.writeFileSync(
+  vmStore.appendVmLogWithRotation(
     vmLogPath,
-    `[${new Date().toISOString()}] HyperDesk starting VM "${vm.name}" (${vmArch})\n`,
-    'utf8'
+    `\n=== [${new Date().toISOString()}] HyperDesk starting VM "${vm.name}" (${vmArch}) ===\n`
   );
 
   try {
@@ -707,17 +859,20 @@ async function startVm(vmId) {
     if (useTpm) {
       const swtpmArgs = engine.buildSwtpmArgs(paths.tpmDir, paths.tpmSock);
       rt.swtpmProc = spawn(engineInfo.swtpm, swtpmArgs, { stdio: ['ignore', 'ignore', 'pipe'] });
+      registerChildPid(rt.swtpmProc, vmId, 'swtpm');
       rt.swtpmProc.stderr.on('data', (d) => {
         const txt = d.toString();
         swtpmStderrTail = (swtpmStderrTail + txt).slice(-600);
-        fs.appendFile(vmLogPath, `[swtpm stderr] ${txt}`, () => {});
+        vmStore.appendVmLogWithRotation(vmLogPath, `[swtpm stderr] ${txt}`);
       });
       rt.swtpmProc.on('error', (err) => {
-        fs.appendFile(vmLogPath, `[swtpm error] ${err.message}\n`, () => {});
+        vmStore.appendVmLogWithRotation(vmLogPath, `[swtpm error] ${err.message}\n`);
+        unregisterChildPid(rt.swtpmProc?.pid);
         rt.swtpmProc = null;
       });
       rt.swtpmProc.on('exit', (c, s) => {
-        fs.appendFile(vmLogPath, `[swtpm exit] code=${c} sig=${s}\n`, () => {});
+        vmStore.appendVmLogWithRotation(vmLogPath, `[swtpm exit] code=${c} sig=${s}\n`);
+        unregisterChildPid(rt.swtpmProc?.pid);
         rt.swtpmProc = null;
       });
       let sockReady = false;
@@ -752,24 +907,37 @@ async function startVm(vmId) {
       virtioIsoPath: engineInfo.virtioIsoPath,
       toolsIsoPath: engineInfo.toolsIsoPath,
       unattendIsoPath: engineInfo.unattendIsoPath,
-      smbShareDir: engineInfo.smbdBin ? paths.shareDir : null,
+      smbShareDir: paths.shareDir,
+      smbdBin: engineInfo.smbdBin,
+      physicalCpuCount: engineInfo.physicalCpuCount,
       qmpSock: paths.qmpSock,
       toolsSock: paths.toolsSock,
+      gaSock: paths.gaSock,
       vncDisplay: rt.vncDisplay
     });
 
-    fs.appendFileSync(
+    if (Array.isArray(launchSpec.warnings) && launchSpec.warnings.length > 0) {
+      vmStore.appendVmLogWithRotation(
+        vmLogPath,
+        launchSpec.warnings.map((w) => `[${new Date().toISOString()}] ${w}\n`).join('')
+      );
+    }
+
+    vmStore.appendVmLogWithRotation(
       vmLogPath,
-      `[${new Date().toISOString()}] SPAWN ${launchSpec.binary} ${launchSpec.args.join(' ')}\n`,
-      'utf8'
+      `[${new Date().toISOString()}] SPAWN ${launchSpec.binary} ${launchSpec.args.join(' ')}\n`
     );
 
     rt.fallbackNotice = null;
+    rt.balloonBytes = null;
+    rt.balloonRamMB = Number(vm.ramMB) || 8192;
     rt.qemuProc = spawn(launchSpec.binary, launchSpec.args, {
       stdio: ['ignore', 'pipe', 'pipe']
     });
+    registerChildPid(rt.qemuProc, vmId, 'qemu');
   } catch (err) {
     if (rt.swtpmProc) {
+      unregisterChildPid(rt.swtpmProc.pid);
       rt.swtpmProc.kill('SIGTERM');
       rt.swtpmProc = null;
     }
@@ -784,8 +952,10 @@ async function startVm(vmId) {
   rt.qemuProc.on('error', (err) => {
     earlyExited = true;
     stderrTail = `${stderrTail}\n${err.message}`.slice(-1200);
-    fs.appendFile(vmLogPath, `[qemu error] ${err.message}\n`, () => {});
+    vmStore.appendVmLogWithRotation(vmLogPath, `[qemu error] ${err.message}\n`);
+    unregisterChildPid(rt.qemuProc?.pid);
     if (rt.swtpmProc) {
+      unregisterChildPid(rt.swtpmProc.pid);
       rt.swtpmProc.kill('SIGTERM');
       rt.swtpmProc = null;
     }
@@ -795,20 +965,22 @@ async function startVm(vmId) {
     sendToAllRenderers('event:vm-state', publicRuntimeSnapshot(rt));
   });
   rt.qemuProc.stdout.on('data', (d) => {
-    fs.appendFile(vmLogPath, `[stdout] ${d.toString()}`, () => {});
+    vmStore.appendVmLogWithRotation(vmLogPath, `[stdout] ${d.toString()}`);
   });
   rt.qemuProc.stderr.on('data', (d) => {
     const txt = d.toString();
     stderrTail = (stderrTail + txt).slice(-1200);
-    fs.appendFile(vmLogPath, `[stderr] ${txt}`, () => {});
+    vmStore.appendVmLogWithRotation(vmLogPath, `[stderr] ${txt}`);
   });
 
   rt.qemuProc.on('exit', (code, sig) => {
     earlyExited = true;
     clearRuntimeTimers(rt);
-    fs.appendFile(vmLogPath, `[exit] code=${code} sig=${sig}\n`, () => {});
+    vmStore.appendVmLogWithRotation(vmLogPath, `[exit] code=${code} sig=${sig}\n`);
+    unregisterChildPid(rt.qemuProc?.pid);
     rt.qemuProc = null;
     if (rt.swtpmProc) {
+      unregisterChildPid(rt.swtpmProc.pid);
       rt.swtpmProc.kill('SIGTERM');
       rt.swtpmProc = null;
     }
@@ -831,14 +1003,16 @@ async function startVm(vmId) {
     rt.stopping = false;
     rt.toolsConnected = false;
     rt.startedAt = null;
-    if (code !== 0 && stderrTail) {
-      rt.fallbackNotice = stderrTail.trim();
+    const diag = code !== 0 && stderrTail ? engine.translateQemuError(stderrTail, vm) : null;
+    if (diag) {
+      rt.diagnostic = diag;
+      rt.fallbackNotice = diag.message;
     }
     sendToAllRenderers('event:vm-state', publicRuntimeSnapshot(rt));
     if (unexpectedCrash && wasRunning && mainWindow && !mainWindow.isDestroyed()) {
       dialog.showErrorBox(
-        'HyperDesk — Virtual Machine Stopped Unexpectedly',
-        `VM "${vm.name}" exited with code ${code}.\n\nDetails:\n${stderrTail.trim() || 'Check ~/Library/Logs/HyperDesk/'}`
+        `HyperDesk — ${diag?.title || 'Virtual Machine Stopped Unexpectedly'}`,
+        `${diag?.message || `VM "${vm.name}" exited with code ${code}.`}\n\nLogs: ${vmLogPath}`
       );
     }
   });
@@ -846,7 +1020,11 @@ async function startVm(vmId) {
   // Brief startup verification so immediate QEMU errors surface cleanly instead of flashing RUNNING
   await new Promise((r) => setTimeout(r, 750));
   if (earlyExited || !rt.qemuProc || rt.qemuProc.exitCode !== null) {
-    throw new Error(stderrTail.trim() || 'QEMU exited immediately during VM startup.');
+    const diag = engine.translateQemuError(stderrTail, vm);
+    rt.diagnostic = diag;
+    rt.fallbackNotice = diag.message;
+    sendToAllRenderers('event:vm-state', publicRuntimeSnapshot(rt));
+    throw new Error(`${diag.title}: ${diag.message}`);
   }
 
   rt.status = 'running';
@@ -891,8 +1069,13 @@ async function startVm(vmId) {
     if (!rt.qemuProc || rt.qemuProc.exitCode !== null) return;
 
     rt.vnc = new VncClient();
+    const policySnap = thermalGuard?.getSnapshot();
+    if (policySnap) {
+      rt.vnc.setRefreshInterval(policySnap.viewerRefreshMs, policySnap.windowHiddenOrMinimized);
+    }
     rt.vnc.on('error', () => {});
     rt.vnc.on('connected', (sz) => {
+      rt.vncRetryAttempt = 0;
       sendToAllRenderers('event:vnc-size', { vmId, width: sz.width, height: sz.height });
     });
     rt.vnc.on('resize', (sz) => {
@@ -911,21 +1094,34 @@ async function startVm(vmId) {
       });
     });
     rt.vnc.on('disconnected', () => {
-      if (rt.qemuProc && rt.qemuProc.exitCode === null && !rt.vncRetryTimer) {
+      if (rt.qemuProc && rt.qemuProc.exitCode === null && !rt.stopping && !rt.vncRetryTimer) {
+        const delayMs = Math.min(8000, Math.round(500 * Math.pow(2, rt.vncRetryAttempt || 0)));
+        rt.vncRetryAttempt = Math.min(6, (rt.vncRetryAttempt || 0) + 1);
         rt.vncRetryTimer = setTimeout(() => {
           rt.vncRetryTimer = null;
-          if (rt.vnc && rt.qemuProc && rt.qemuProc.exitCode === null) {
+          if (rt.vnc && rt.qemuProc && rt.qemuProc.exitCode === null && !rt.stopping) {
             rt.vnc.connect(rt.vncPort, '127.0.0.1');
           }
-        }, 700);
+        }, delayMs);
       }
     });
     rt.vnc.connect(rt.vncPort, '127.0.0.1');
+    refreshFocusAndVisibilityState();
 
     rt.coherence = new CoherenceBridge(paths.toolsSock);
     rt.coherence.on('error', () => {});
     rt.coherence.on('status', (st) => {
       rt.toolsConnected = st.connected;
+      if (st.connected) {
+        // Auto-swap boot priority to virtual disk once OS & HyperDesk Tools are alive
+        const s = vmStore.loadStore();
+        const curVm = s.vms.find((v) => v.id === vmId);
+        if (curVm && !curVm.bootFromDiskFirst) {
+          curVm.bootFromDiskFirst = true;
+          vmStore.saveStore(s);
+          sendToAllRenderers('event:vms-updated', {});
+        }
+      }
       sendToAllRenderers('event:tools-status', { vmId, connected: st.connected });
       sendToAllRenderers('event:vm-state', publicRuntimeSnapshot(rt));
     });
@@ -1005,6 +1201,70 @@ async function stopVm(vmId, force = false) {
   return publicRuntimeSnapshot(rt);
 }
 
+function startTelemetryLoop(intervalMs = 1500) {
+  if (telemetryTimer) clearInterval(telemetryTimer);
+  currentTelemetryIntervalMs = Math.max(1000, Math.min(12000, Number(intervalMs) || 1500));
+
+  let diskCheckTick = 0;
+  let cachedHostFreeGB = Math.round((engine.getFreeDiskBytes(vmStore.VMS_DATA_ROOT) / 1024 ** 3) * 10) / 10;
+
+  telemetryTimer = setInterval(async () => {
+    const cpus = os.cpus().length || 4;
+    const hostCpuPct = Math.min(98, Math.round((os.loadavg()[0] / cpus) * 100));
+    const hostRamPct = Math.round((1 - os.freemem() / os.totalmem()) * 100);
+    const totalHostGB = Math.round((os.totalmem() / 1024 ** 3) * 10) / 10;
+    const usedHostGB = Math.round(((os.totalmem() - os.freemem()) / 1024 ** 3) * 10) / 10;
+
+    if (diskCheckTick++ % 8 === 0) {
+      cachedHostFreeGB = Math.round((engine.getFreeDiskBytes(vmStore.VMS_DATA_ROOT) / 1024 ** 3) * 10) / 10;
+    }
+
+    for (const rt of runtimes.values()) {
+      let balloonDriverReported = false;
+      if (rt.status === 'running' && rt.qmp && rt.qmp.connected && diskCheckTick % 4 === 1) {
+        try {
+          const bRes = await rt.qmp.execute('query-balloon');
+          if (bRes && typeof bRes.actual === 'number') {
+            rt.balloonBytes = bRes.actual;
+          }
+        } catch {
+          // Guest balloon driver not responding or unsupported
+        }
+      }
+      if (rt.status === 'running' && typeof rt.balloonBytes === 'number' && rt.balloonRamMB > 0) {
+        const allocatedBytes = rt.balloonRamMB * 1024 * 1024;
+        balloonDriverReported = rt.balloonBytes > 0 && rt.balloonBytes < allocatedBytes - 64 * 1024 * 1024;
+      }
+
+      const cpuVal = rt.status === 'running' ? Math.max(4, Math.min(96, hostCpuPct + Math.round(Math.random() * 6))) : 0;
+      const ramVal = rt.status === 'running' ? Math.max(10, hostRamPct) : 0;
+      rt.cpuHistory = [...rt.cpuHistory.slice(1), cpuVal];
+      rt.ramHistory = [...rt.ramHistory.slice(1), ramVal];
+      sendToAllRenderers('event:telemetry', {
+        vmId: rt.vmId,
+        cpuPct: cpuVal,
+        ramPct: ramVal,
+        hostCpuPct,
+        hostRamPct,
+        usedHostGB,
+        totalHostGB,
+        hostFreeGB: cachedHostFreeGB,
+        balloonDeviceAttached: rt.status === 'running',
+        balloonDriverReported,
+        balloonActualMB: typeof rt.balloonBytes === 'number' ? Math.round(rt.balloonBytes / 1024 ** 2) : null,
+        balloonStatusText:
+          rt.status !== 'running'
+            ? 'Stopped'
+            : balloonDriverReported
+            ? 'Reclaiming Freed Pages'
+            : 'Driver Standby (Windows may not actively report freed pages)',
+        cpuHistory: rt.cpuHistory,
+        ramHistory: rt.ramHistory
+      });
+    }
+  }, currentTelemetryIntervalMs);
+}
+
 function startTelemetryAndClipboardLoop() {
   lastMacClipboard = clipboard.readText() || '';
   clipboardTimer = setInterval(() => {
@@ -1017,27 +1277,9 @@ function startTelemetryAndClipboardLoop() {
         }
       }
     }
-  }, 500);
+  }, 850);
 
-  telemetryTimer = setInterval(() => {
-    const cpus = os.cpus().length || 4;
-    const loadPct = Math.min(98, Math.round((os.loadavg()[0] / cpus) * 100));
-    const memUsedRatio = 1 - os.freemem() / os.totalmem();
-
-    for (const rt of runtimes.values()) {
-      const cpuVal = rt.status === 'running' ? Math.max(4, Math.min(96, loadPct + Math.round(Math.random() * 8))) : 0;
-      const ramVal = rt.status === 'running' ? Math.round(memUsedRatio * 100) : 0;
-      rt.cpuHistory = [...rt.cpuHistory.slice(1), cpuVal];
-      rt.ramHistory = [...rt.ramHistory.slice(1), ramVal];
-      sendToAllRenderers('event:telemetry', {
-        vmId: rt.vmId,
-        cpuPct: cpuVal,
-        ramPct: ramVal,
-        cpuHistory: rt.cpuHistory,
-        ramHistory: rt.ramHistory
-      });
-    }
-  }, 1500);
+  startTelemetryLoop(thermalGuard?.getSnapshot()?.telemetryIntervalMs || 1500);
 }
 
 function registerIpcHandlers() {
@@ -1055,7 +1297,9 @@ function registerIpcHandlers() {
     arch: process.arch
   }));
 
-  ipcMain.handle('app:checkUpdate', () => latestUpdateResult || checkForUpdates());
+  ipcMain.handle('app:checkUpdate', (_ev, manual = false) => checkForUpdates(Boolean(manual)));
+  ipcMain.handle('update:downloadAndInstall', () => initAppUpdater().downloadAndInstall());
+  ipcMain.handle('update:skipVersion', (_ev, ver) => initAppUpdater().skipVersion(ver));
 
   ipcMain.handle('app:openLogs', async (_ev, vmName) => {
     fs.mkdirSync(vmStore.LOGS_DIR, { recursive: true });
@@ -1110,13 +1354,28 @@ function registerIpcHandlers() {
     app.quit();
   });
 
+  ipcMain.handle('app:getThermalState', () => initThermalGuard().getSnapshot());
+  ipcMain.handle('app:setEcoMode', (_ev, enabled) => {
+    const store = vmStore.loadStore();
+    store.ecoMode = Boolean(enabled);
+    vmStore.saveStore(store);
+    return initThermalGuard().update({ ecoMode: Boolean(enabled) });
+  });
+  ipcMain.handle('app:syncProcessQoS', async () => {
+    const activePids = [...childPids.entries()]
+      .filter(([, meta]) => meta.kind === 'qemu')
+      .map(([pid]) => pid);
+    return initThermalGuard().syncProcessQoS(activePids);
+  });
+
   ipcMain.handle('env:checkSystem', () => engine.checkSystemRequirements());
   ipcMain.handle('env:checkEngine', () => engine.checkEngineDependencies());
   ipcMain.handle('deps:check', () => deps.checkDependencies());
   ipcMain.handle('deps:install', async () => {
     return deps.installMissingDependencies({
       onLog: (line) => sendToAllRenderers('deps:install-log', line),
-      onProgress: (prog) => sendToAllRenderers('event:download-progress', prog)
+      onProgress: (prog) => sendToAllRenderers('event:download-progress', prog),
+      onLockNotice: (notice) => sendToAllRenderers('deps:lock-notice', notice)
     });
   });
   ipcMain.handle('deps:cancelInstall', () => deps.cancelDependencyInstall());
@@ -1205,22 +1464,43 @@ function registerIpcHandlers() {
     const store = vmStore.loadStore();
     const id = `vm-${Date.now()}`;
     const autoBalance = spec.autoBalance !== false;
-    const balanced = engine.calculateAutoResources();
+    const resourceProfile = spec.resourceProfile || (autoBalance ? 'balanced' : 'manual');
+    const physCores = engine.getPhysicalCpuCount();
+    const balanced = engine.calculateAutoResources(
+      os.totalmem(),
+      physCores,
+      resourceProfile === 'manual' ? 'balanced' : resourceProfile
+    );
+    const osType = spec.osType || 'windows11';
     const vm = {
       id,
-      name: spec.name || (spec.osType === 'windows10' ? 'Windows 10' : spec.osType === 'ubuntu' ? 'Ubuntu Linux' : 'Windows 11'),
-      osType: spec.osType || 'windows11',
+      name: spec.name || (osType === 'windows10' ? 'Windows 10' : osType === 'ubuntu' ? 'Ubuntu Linux' : 'Windows 11'),
+      osType,
       arch: spec.arch || (os.arch() === 'arm64' ? 'arm64' : 'x64'),
       preset: spec.preset || 'coding',
       autoBalance,
-      ramMB: autoBalance ? balanced.ramMB : Number(spec.ramMB) || balanced.ramMB,
-      cpuCores: autoBalance ? balanced.cpuCores : Number(spec.cpuCores) || balanced.cpuCores,
+      resourceProfile,
+      ramMB: resourceProfile !== 'manual' ? balanced.ramMB : Number(spec.ramMB) || balanced.ramMB,
+      cpuCores:
+        resourceProfile !== 'manual'
+          ? balanced.cpuCores
+          : Math.min(Number(spec.cpuCores) || balanced.cpuCores, physCores),
       diskGB: Number(spec.diskGB) || 80,
       isoPath: spec.isoPath || '',
       isoSha256: spec.isoSha256 || '',
       isoEjected: false,
+      bootFromDiskFirst: false,
+      storageController: spec.storageController || (osType === 'ubuntu' ? 'virtio-scsi' : 'sata'),
+      safeInstallMode: Boolean(spec.safeInstallMode),
+      safeGraphicsMode: Boolean(spec.safeGraphicsMode),
+      ecoMode: Boolean(spec.ecoMode),
+      audioDisabled: Boolean(spec.audioDisabled),
+      enableRetinaHidpi: Boolean(spec.enableRetinaHidpi),
+      enableHvEnlightenments: Boolean(spec.enableHvEnlightenments),
+      autoPauseIdle: Boolean(spec.autoPauseIdle),
+      enableIntelIommu: Boolean(spec.enableIntelIommu),
       uefiEnabled: spec.uefiEnabled !== false,
-      tpmEnabled: spec.osType === 'windows11' ? true : Boolean(spec.tpmEnabled),
+      tpmEnabled: osType === 'windows11' ? true : Boolean(spec.tpmEnabled),
       expressSetup: spec.expressSetup !== false,
       mountVirtio: spec.mountVirtio !== undefined ? Boolean(spec.mountVirtio) : spec.expressSetup !== false,
       mountTools: spec.expressSetup !== false,
@@ -1393,6 +1673,142 @@ function registerIpcHandlers() {
     return result;
   });
 
+  ipcMain.handle('vm:getStorageInfo', async (_ev, vmId) => {
+    const store = vmStore.loadStore();
+    const vm = store.vms.find((v) => v.id === vmId);
+    if (!vm) return null;
+    const engineInfo = engine.checkEngineDependencies();
+    return vmStore.inspectVmStorage(vm, engineInfo.qemuImg);
+  });
+
+  ipcMain.handle('vm:removeIsoFile', async (_ev, vmId, deleteFromDisk = false) => {
+    const store = vmStore.loadStore();
+    const vm = store.vms.find((v) => v.id === vmId);
+    if (!vm) throw new Error('VM not found');
+    const prevIso = vm.isoPath;
+    vm.isoPath = '';
+    vm.isoSha256 = '';
+    vm.isoEjected = true;
+    vm.bootFromDiskFirst = true;
+    vmStore.saveStore(store);
+
+    let deletedFile = false;
+    if (deleteFromDisk && prevIso && fs.existsSync(prevIso)) {
+      const parentWin = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+      const confirm = parentWin
+        ? await dialog.showMessageBox(parentWin, {
+            type: 'warning',
+            title: 'Delete Installer ISO File?',
+            message: `Move "${path.basename(prevIso)}" from Mac disk permanently?`,
+            detail: prevIso,
+            buttons: ['Delete ISO File', 'Keep File (Detach Only)'],
+            defaultId: 1,
+            cancelId: 1
+          })
+        : { response: 1 };
+      if (confirm.response === 0) {
+        await shell.trashItem(prevIso).catch(() => fs.unlinkSync(prevIso));
+        deletedFile = true;
+      }
+    }
+    sendToAllRenderers('event:vms-updated', {});
+    return { detached: true, deletedFile };
+  });
+
+  ipcMain.handle('vm:pruneSnapshots', async (_ev, vmId) => {
+    const rt = ensureRuntime(vmId);
+    if (rt.status !== 'stopped') {
+      throw new Error('Shut down the VM before pruning unused snapshots.');
+    }
+    const engineInfo = engine.checkEngineDependencies();
+    const paths = vmStore.getVmPaths(vmId);
+    const meta = vmStore.readSnapshotMetadata(vmId);
+    const toDelete = meta.filter((s) => !s.active);
+    for (const snap of toDelete) {
+      if (engineInfo.qemuImg && fs.existsSync(paths.diskPath)) {
+        const args = engine.buildSnapshotCommands(paths.diskPath, 'delete', snap.id);
+        await execFileAsync(engineInfo.qemuImg, args).catch(() => {});
+      }
+    }
+    const kept = meta.filter((s) => s.active);
+    vmStore.writeSnapshotMetadata(vmId, kept);
+    sendToAllRenderers('event:vms-updated', {});
+    return { removedCount: toDelete.length, remainingCount: kept.length };
+  });
+
+  ipcMain.handle('vm:bootFromIso', async (_ev, vmId) => {
+    const store = vmStore.loadStore();
+    const vm = store.vms.find((v) => v.id === vmId);
+    if (!vm || !vm.isoPath) {
+      throw new Error('No installer ISO is configured on this VM.');
+    }
+    vm.isoEjected = false;
+    vm.bootFromDiskFirst = false;
+    vmStore.saveStore(store);
+    const rt = ensureRuntime(vmId);
+    sendToAllRenderers('event:vms-updated', {});
+    if (rt.status === 'running') {
+      await stopVm(vmId, false);
+      return startVm(vmId);
+    }
+    return startVm(vmId);
+  });
+
+  ipcMain.handle('vm:executeFix', async (_ev, vmId, fixAction) => {
+    const store = vmStore.loadStore();
+    const vm = store.vms.find((v) => v.id === vmId);
+    if (!vm) throw new Error('VM not found');
+    const rt = ensureRuntime(vmId);
+
+    if (fixAction === 'cleanupLocks') {
+      await cleanupOrphanedProcessesForVm(vmId);
+      rt.diagnostic = null;
+      rt.fallbackNotice = null;
+      return startVm(vmId);
+    }
+    if (fixAction === 'resetNvram') {
+      const engineInfo = engine.checkEngineDependencies([], vm.arch);
+      await vmStore.ensureVmNvram(vm, engineInfo, engineInfo.qemuImg, true);
+      rt.diagnostic = null;
+      rt.fallbackNotice = null;
+      sendToAllRenderers('event:vm-state', publicRuntimeSnapshot(rt));
+      return true;
+    }
+    if (fixAction === 'switchToSata') {
+      vm.storageController = 'sata';
+      vmStore.saveStore(store);
+      rt.diagnostic = null;
+      sendToAllRenderers('event:vms-updated', {});
+      return true;
+    }
+    if (fixAction === 'enableSafeInstall') {
+      vm.safeInstallMode = true;
+      vm.storageController = 'sata';
+      vmStore.saveStore(store);
+      rt.diagnostic = null;
+      sendToAllRenderers('event:vms-updated', {});
+      return true;
+    }
+    if (fixAction === 'enableBalanced') {
+      const bal = engine.calculateAutoResources();
+      vm.autoBalance = true;
+      vm.resourceProfile = 'balanced';
+      vm.ramMB = bal.ramMB;
+      vm.cpuCores = bal.cpuCores;
+      vmStore.saveStore(store);
+      rt.diagnostic = null;
+      sendToAllRenderers('event:vms-updated', {});
+      return true;
+    }
+    if (fixAction === 'openLogs') {
+      const lp = vmStore.getVmLogPath(vm.name);
+      if (fs.existsSync(lp)) shell.showItemInFolder(lp);
+      else shell.openPath(vmStore.LOGS_DIR);
+      return true;
+    }
+    return false;
+  });
+
   ipcMain.handle('vm:dropFiles', async (_ev, vmId, filePaths) => {
     const rt = ensureRuntime(vmId);
     const paths = vmStore.getVmPaths(vmId);
@@ -1470,6 +1886,7 @@ function registerIpcHandlers() {
     const vm = store.vms.find((v) => v.id === vmId);
     if (vm) {
       vm.isoEjected = true;
+      vm.bootFromDiskFirst = true;
       vmStore.saveStore(store);
     }
     sendToAllRenderers('event:vms-updated', {});
@@ -1541,12 +1958,19 @@ function registerIpcHandlers() {
     });
   });
 
-  ipcMain.handle('vm:snapshots:create', async (_ev, vmId, name, note, thumbnailDataUrl) => {
+  ipcMain.handle('vm:snapshots:create', async (_ev, vmId, name, note, thumbnailDataUrl, forceLive = false) => {
     const okSpace = await warnIfLowDiskSpace('creating a snapshot');
     if (!okSpace) {
       throw new Error('Snapshot cancelled due to low macOS disk space (< 10 GB free).');
     }
     const rt = ensureRuntime(vmId);
+    const safety = engine.checkSnapshotSafety({
+      isRunning: Boolean(rt.qmp && rt.qmp.connected),
+      hvfEnabled: true
+    });
+    if (!safety.safe && !forceLive) {
+      throw new Error(safety.warning);
+    }
     const engineInfo = engine.checkEngineDependencies();
     const paths = vmStore.getVmPaths(vmId);
     const snapId = `snap_${Date.now()}`;
@@ -1588,8 +2012,15 @@ function registerIpcHandlers() {
     return vmStore.writeSnapshotMetadata(vmId, next);
   });
 
-  ipcMain.handle('vm:snapshots:restore', async (_ev, vmId, snapshotId) => {
+  ipcMain.handle('vm:snapshots:restore', async (_ev, vmId, snapshotId, forceLive = false) => {
     const rt = ensureRuntime(vmId);
+    const safety = engine.checkSnapshotSafety({
+      isRunning: Boolean(rt.qmp && rt.qmp.connected),
+      hvfEnabled: true
+    });
+    if (!safety.safe && !forceLive) {
+      throw new Error('Shut down the VM before restoring an HVF .qcow2 snapshot.');
+    }
     const engineInfo = engine.checkEngineDependencies();
     const paths = vmStore.getVmPaths(vmId);
 
@@ -1673,6 +2104,15 @@ function registerIpcHandlers() {
     if (rt && rt.vnc) rt.vnc.sendPointer(x, y, mask);
   });
 
+  ipcMain.handle('vnc:relativePointer', (_ev, vmId, dx, dy) => {
+    const rt = runtimes.get(vmId);
+    if (rt && rt.coherence && rt.toolsConnected) {
+      rt.coherence.sendInput({ kind: 'relmousemove', x: Math.round(dx), y: Math.round(dy) });
+      return { viaTools: true };
+    }
+    return { viaTools: false };
+  });
+
   ipcMain.handle('vnc:key', (_ev, vmId, keysym, down) => {
     const rt = runtimes.get(vmId);
     if (rt && rt.vnc) rt.vnc.sendKey(keysym, down);
@@ -1732,22 +2172,21 @@ app.whenReady().then(() => {
     credits: 'Powered by QEMU, Apple Hypervisor Framework (HVF), VirtIO-SCSI, swtpm, and Go Coherence Bridge.'
   });
   vmStore.cleanupOrphanedSockets();
+  initThermalGuard();
   registerIpcHandlers();
   buildAppMenu();
   createMainWindow();
   createTray();
   startTelemetryAndClipboardLoop();
 
-  // Non-blocking GitHub Release update check
-  setTimeout(() => {
-    checkForUpdates().catch(() => {});
-  }, 1500);
+  // Non-blocking periodic GitHub Release + Electron-Updater checks (silent when offline)
+  initAppUpdater().startPeriodicChecks();
 
   globalShortcut.register('Control+Command+C', () => {
     toggleCoherenceForActiveVm();
   });
 
-  // Pause running VMs on Mac sleep and resume cleanly on wake
+  // Pause running VMs on Mac sleep and resume cleanly + sync guest clock on wake
   powerMonitor.on('suspend', () => {
     for (const rt of runtimes.values()) {
       if (rt.status === 'running' && rt.qmp && rt.qmp.connected) {
@@ -1765,9 +2204,28 @@ app.whenReady().then(() => {
         rt.autoPausedBySleep = false;
         rt.qmp.resume().catch(() => {});
         rt.status = 'running';
+        const paths = vmStore.getVmPaths(rt.vmId);
+        setTimeout(() => syncGuestClockBestEffort(paths.gaSock), 600);
         sendToAllRenderers('event:vm-state', publicRuntimeSnapshot(rt));
       }
     }
+  });
+
+  powerMonitor.on('shutdown', async (ev) => {
+    ev?.preventDefault?.();
+    const activeVms = [...runtimes.values()].filter(
+      (r) => r.qemuProc && r.qemuProc.exitCode === null
+    );
+    if (activeVms.length > 0 && !isQuittingApp) {
+      isQuittingApp = true;
+      await Promise.race([
+        Promise.all(activeVms.map((r) => stopVm(r.vmId, false).catch(() => {}))),
+        new Promise((r) => setTimeout(r, 9000))
+      ]);
+      reapAllTrackedChildren();
+      vmStore.cleanupOrphanedSockets();
+    }
+    app.quit();
   });
 
   app.on('activate', () => {
@@ -1779,6 +2237,15 @@ app.whenReady().then(() => {
   });
 });
 
+process.on('uncaughtException', (err) => {
+  console.error('[HyperDesk uncaughtException]', err);
+  reapAllTrackedChildren();
+});
+
+process.on('exit', () => {
+  reapAllTrackedChildren();
+});
+
 app.on('before-quit', async (ev) => {
   if (isQuittingApp) return;
   const activeVms = [...runtimes.values()].filter(
@@ -1787,13 +2254,43 @@ app.on('before-quit', async (ev) => {
   globalShortcut.unregisterAll();
   if (clipboardTimer) clearInterval(clipboardTimer);
   if (telemetryTimer) clearInterval(telemetryTimer);
+  appUpdater?.stopPeriodicChecks();
+  thermalGuard?.stop();
 
-  if (activeVms.length > 0) {
+  if (activeVms.length > 0 && !isApplyingUpdate) {
     ev.preventDefault();
+    const parentWin =
+      mainWindow && !mainWindow.isDestroyed()
+        ? mainWindow
+        : guestWindowModeWin && !guestWindowModeWin.isDestroyed()
+        ? guestWindowModeWin
+        : null;
+    const choice = parentWin
+      ? await dialog.showMessageBox(parentWin, {
+          type: 'question',
+          title: 'HyperDesk — Virtual Machine Running',
+          message: `${activeVms.length} virtual machine(s) still running.`,
+          detail:
+            'Shut down running virtual machines cleanly before quitting to avoid Windows disk corruption.',
+          buttons: ['Shut Down VMs & Quit', 'Force Stop & Quit', 'Cancel'],
+          defaultId: 0,
+          cancelId: 2
+        })
+      : { response: 0 };
+    if (choice.response === 2) {
+      return;
+    }
+    const force = choice.response === 1;
     isQuittingApp = true;
-    await Promise.all(activeVms.map((r) => stopVm(r.vmId, false).catch(() => {})));
+    await Promise.race([
+      Promise.all(activeVms.map((r) => stopVm(r.vmId, force).catch(() => {}))),
+      new Promise((r) => setTimeout(r, 11000))
+    ]);
+    reapAllTrackedChildren();
     vmStore.cleanupOrphanedSockets();
     app.quit();
+  } else {
+    reapAllTrackedChildren();
   }
 });
 

@@ -54,7 +54,7 @@ function cleanupOrphanedSockets() {
       const fullDir = path.join(VMS_DATA_ROOT, vmDir);
       try {
         if (!fs.statSync(fullDir).isDirectory()) continue;
-        for (const sockName of ['tpm.sock', 'qmp.sock', 'tools.sock']) {
+        for (const sockName of ['tpm.sock', 'qmp.sock', 'tools.sock', 'qga.sock']) {
           const sockPath = path.join(fullDir, sockName);
           if (fs.existsSync(sockPath)) {
             fs.unlinkSync(sockPath);
@@ -81,16 +81,17 @@ function loadStore() {
   ensureDirectories();
   try {
     if (!fs.existsSync(VMS_JSON_PATH)) {
-      return { wizardCompleted: false, vms: [] };
+      return { wizardCompleted: false, skippedVersion: '', vms: [] };
     }
     const raw = fs.readFileSync(VMS_JSON_PATH, 'utf8');
     const parsed = JSON.parse(raw);
     return {
       wizardCompleted: Boolean(parsed.wizardCompleted),
+      skippedVersion: typeof parsed.skippedVersion === 'string' ? parsed.skippedVersion : '',
       vms: Array.isArray(parsed.vms) ? parsed.vms : []
     };
   } catch {
-    return { wizardCompleted: false, vms: [] };
+    return { wizardCompleted: false, skippedVersion: '', vms: [] };
   }
 }
 
@@ -98,6 +99,7 @@ function saveStore(data) {
   ensureDirectories();
   const safe = {
     wizardCompleted: Boolean(data.wizardCompleted),
+    skippedVersion: typeof data.skippedVersion === 'string' ? data.skippedVersion : '',
     vms: Array.isArray(data.vms) ? data.vms : []
   };
   fs.writeFileSync(VMS_JSON_PATH, JSON.stringify(safe, null, 2), 'utf8');
@@ -115,6 +117,7 @@ function getVmPaths(vmId) {
     tpmSock: path.join(dir, 'tpm.sock'),
     qmpSock: path.join(dir, 'qmp.sock'),
     toolsSock: path.join(dir, 'tools.sock'),
+    gaSock: path.join(dir, 'qga.sock'),
     shareDir: path.join(dir, 'shared'),
     snapshotsMetaPath: path.join(dir, 'snapshots.json')
   };
@@ -295,6 +298,7 @@ async function provisionVmStorage(vm, engineInfo, qemuImgBin, opts = {}) {
       throw new Error('qemu-img is required to create disk.qcow2. Run Step 2 engine installation first.');
     }
     const diskGB = Number(vm.diskGB) || 80;
+    // Always thin-provision expanding qcow2 (no preallocation)
     await execFileAsync(qemuImgBin, ['create', '-f', 'qcow2', paths.diskPath, `${diskGB}G`]);
   }
 
@@ -346,14 +350,109 @@ async function readQcow2SnapshotDeltas(diskPath, qemuImgBin) {
   return map;
 }
 
+async function inspectVmStorage(vm, qemuImgBin) {
+  const paths = getVmPaths(vm.id);
+  const virtualFallback = (Number(vm.diskGB) || 80) * 1024 ** 3;
+  let actualBytes = 0;
+  let virtualBytes = virtualFallback;
+  let snapshotCount = 0;
+  let snapshotsBytes = 0;
+  let estimatedReclaimableBytes = 0;
+
+  if (fs.existsSync(paths.diskPath)) {
+    try {
+      actualBytes = fs.statSync(paths.diskPath).size;
+      if (qemuImgBin) {
+        const { stdout } = await execFileAsync(qemuImgBin, ['info', '--output=json', paths.diskPath]);
+        const info = JSON.parse(stdout);
+        actualBytes = Number(info['actual-size']) || actualBytes;
+        virtualBytes = Number(info['virtual-size']) || virtualBytes;
+        const snaps = Array.isArray(info.snapshots) ? info.snapshots : [];
+        snapshotCount = snaps.length;
+        for (const s of snaps) {
+          snapshotsBytes += Number(s['vm-state-size']) || 0;
+        }
+        const mapOut = await execFileAsync(qemuImgBin, ['map', '--output=json', paths.diskPath]).catch(() => null);
+        if (mapOut?.stdout) {
+          try {
+            const segments = JSON.parse(mapOut.stdout);
+            let allocatedDataBytes = 0;
+            if (Array.isArray(segments)) {
+              for (const seg of segments) {
+                if (seg.data && !seg.zero) {
+                  allocatedDataBytes += Number(seg.length) || 0;
+                }
+              }
+            }
+            if (allocatedDataBytes > 0) {
+              estimatedReclaimableBytes = Math.max(0, actualBytes - allocatedDataBytes - snapshotsBytes);
+            }
+          } catch {
+            // fallback estimate below
+          }
+        }
+      }
+      if (estimatedReclaimableBytes === 0 && actualBytes > 512 * 1024 * 1024) {
+        // Conservative fragmentation estimate (~8%) if qemu-img map wasn't available
+        estimatedReclaimableBytes = Math.round(actualBytes * 0.08);
+      }
+    } catch {
+      // ignore info errors
+    }
+  }
+
+  let isoSizeBytes = 0;
+  if (vm.isoPath && fs.existsSync(vm.isoPath)) {
+    try {
+      isoSizeBytes = fs.statSync(vm.isoPath).size;
+    } catch {
+      isoSizeBytes = 0;
+    }
+  }
+
+  return {
+    vmId: vm.id,
+    diskPath: paths.diskPath,
+    actualBytes,
+    virtualBytes,
+    snapshotCount,
+    snapshotsBytes,
+    estimatedReclaimableBytes,
+    isoPath: vm.isoPath || '',
+    isoSizeBytes
+  };
+}
+
+const MAX_VM_LOG_BYTES = 10 * 1024 * 1024; // 10 MB per-VM rolling log cap
+
+function appendVmLogWithRotation(logPath, text, maxBytes = MAX_VM_LOG_BYTES) {
+  if (!logPath || !text) return;
+  try {
+    fs.mkdirSync(path.dirname(logPath), { recursive: true });
+    if (fs.existsSync(logPath)) {
+      const st = fs.statSync(logPath);
+      if (st.size + Buffer.byteLength(text, 'utf8') > maxBytes) {
+        const rotatedPath = `${logPath}.1`;
+        if (fs.existsSync(rotatedPath)) fs.rmSync(rotatedPath, { force: true });
+        fs.renameSync(logPath, rotatedPath);
+      }
+    }
+    fs.appendFileSync(logPath, text, 'utf8');
+  } catch {
+    // ignore log I/O failure
+  }
+}
+
 module.exports = {
   APP_SUPPORT_DIR,
   VMS_JSON_PATH,
   VMS_DATA_ROOT,
   LOGS_DIR,
+  MAX_VM_LOG_BYTES,
   PRESETS,
   defaultSharedFolders,
   getVmLogPath,
+  appendVmLogWithRotation,
   cleanupOrphanedSockets,
   loadStore,
   saveStore,
@@ -367,5 +466,6 @@ module.exports = {
   deleteVmStorage,
   readSnapshotMetadata,
   writeSnapshotMetadata,
-  readQcow2SnapshotDeltas
+  readQcow2SnapshotDeltas,
+  inspectVmStorage
 };

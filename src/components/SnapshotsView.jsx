@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { CameraIcon } from './Icons';
 
-export default function SnapshotsView({ vm, onBackToDashboard }) {
+export default function SnapshotsView({ vm, vmStatus = 'stopped', onBackToDashboard }) {
   const [snapshots, setSnapshots] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -22,11 +22,19 @@ export default function SnapshotsView({ vm, onBackToDashboard }) {
   }, [vm?.id]);
 
   const handleTakeSnapshot = async () => {
+    let forceLive = false;
+    if (vmStatus === 'running') {
+      const ok = window.confirm(
+        'Live snapshots under Apple HVF can freeze or fail. Shut down the VM first for an offline .qcow2 snapshot, or click OK to attempt a live snapshot anyway.'
+      );
+      if (!ok) return;
+      forceLive = true;
+    }
     setBusy(true);
     setErr('');
     try {
       const label = newName.trim() || `Snapshot ${snapshots.length + 1}`;
-      const next = await window.mudassirAPI.createSnapshot(vm.id, label, 'Saved .qcow2 checkpoint');
+      const next = await window.mudassirAPI.createSnapshot(vm.id, label, 'Saved .qcow2 checkpoint', '', forceLive);
       setSnapshots(next);
       setNewName('');
       if (next.length > 0) setSelectedId(next[next.length - 1].id);
@@ -39,10 +47,18 @@ export default function SnapshotsView({ vm, onBackToDashboard }) {
 
   const handleRestore = async () => {
     if (!selectedId) return;
+    let forceLive = false;
+    if (vmStatus === 'running') {
+      const ok = window.confirm(
+        'Restoring a live snapshot under Apple HVF can fail. Shut down the VM first for an offline restore, or click OK to force live restore.'
+      );
+      if (!ok) return;
+      forceLive = true;
+    }
     setBusy(true);
     setErr('');
     try {
-      const next = await window.mudassirAPI.restoreSnapshot(vm.id, selectedId);
+      const next = await window.mudassirAPI.restoreSnapshot(vm.id, selectedId, forceLive);
       setSnapshots(next);
     } catch (e) {
       setErr(e.message || 'Failed to restore snapshot');
@@ -110,6 +126,21 @@ export default function SnapshotsView({ vm, onBackToDashboard }) {
       </div>
 
       {err && <div style={{ color: 'var(--status-red)', fontSize: 12, marginBottom: 10 }}>{err}</div>}
+      {vmStatus === 'running' && (
+        <div
+          className="glass-card"
+          style={{
+            padding: '8px 12px',
+            marginBottom: 10,
+            borderColor: 'rgba(255, 159, 10, 0.45)',
+            background: 'rgba(255, 159, 10, 0.1)',
+            color: '#ffd180',
+            fontSize: 11.5
+          }}
+        >
+          Tip: Under Apple HVF, offline snapshots taken while the VM is Powered Off are fast and reliable; live snapshots can pause/fail on Windows.
+        </div>
+      )}
 
       {/* Vertical Snapshot Timeline (Figure 11) */}
       <div className="scroll-y" style={{ flex: 1, padding: '8px 6px 16px' }}>

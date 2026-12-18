@@ -17,13 +17,18 @@ const apiObject = {
   // Window & Navigation context
   getInitialRoute: () => ipcRenderer.invoke('app:getRoute'),
   getVersionInfo: () => ipcRenderer.invoke('app:version'),
-  checkUpdate: () => ipcRenderer.invoke('app:checkUpdate'),
+  checkUpdate: (manual = false) => ipcRenderer.invoke('app:checkUpdate', manual),
+  downloadAndInstallUpdate: () => ipcRenderer.invoke('update:downloadAndInstall'),
+  skipUpdateVersion: (ver) => ipcRenderer.invoke('update:skipVersion', ver),
   openLogs: (vmName) => ipcRenderer.invoke('app:openLogs', vmName),
   copyText: (txt) => ipcRenderer.invoke('app:copyText', txt),
   openExternal: (url) => ipcRenderer.invoke('app:openExternal', url),
   showWizardWindow: () => ipcRenderer.invoke('app:showWizard'),
   completeWizard: () => ipcRenderer.invoke('app:completeWizard'),
   quitApp: () => ipcRenderer.invoke('app:quit'),
+  getThermalState: () => ipcRenderer.invoke('app:getThermalState'),
+  setEcoMode: (enabled) => ipcRenderer.invoke('app:setEcoMode', Boolean(enabled)),
+  syncProcessQoS: () => ipcRenderer.invoke('app:syncProcessQoS'),
 
   // Environment & Engine Setup Wizard
   checkSystem: () => ipcRenderer.invoke('env:checkSystem'),
@@ -52,6 +57,11 @@ const apiObject = {
   sendKeyName: (vmId, qcode) => ipcRenderer.invoke('vm:sendKeyName', vmId, qcode),
   sendOobeBypass: (vmId, step) => ipcRenderer.invoke('vm:sendOobeBypass', vmId, step),
   compactDisk: (vmId) => ipcRenderer.invoke('vm:compactDisk', vmId),
+  getStorageInfo: (vmId) => ipcRenderer.invoke('vm:getStorageInfo', vmId),
+  removeIsoFile: (vmId, deleteFromDisk = false) => ipcRenderer.invoke('vm:removeIsoFile', vmId, deleteFromDisk),
+  pruneSnapshots: (vmId) => ipcRenderer.invoke('vm:pruneSnapshots', vmId),
+  bootFromIso: (vmId) => ipcRenderer.invoke('vm:bootFromIso', vmId),
+  executeFix: (vmId, fixAction) => ipcRenderer.invoke('vm:executeFix', vmId, fixAction),
   dropFiles: (vmId, filePaths) => ipcRenderer.invoke('vm:dropFiles', vmId, filePaths),
   pauseVm: (vmId) => ipcRenderer.invoke('vm:pause', vmId),
   resumeVm: (vmId) => ipcRenderer.invoke('vm:resume', vmId),
@@ -62,10 +72,10 @@ const apiObject = {
 
   // Snapshots Manager
   listSnapshots: (vmId) => ipcRenderer.invoke('vm:snapshots:list', vmId),
-  createSnapshot: (vmId, name, note, thumbnailDataUrl) =>
-    ipcRenderer.invoke('vm:snapshots:create', vmId, name, note, thumbnailDataUrl),
-  restoreSnapshot: (vmId, snapshotId) =>
-    ipcRenderer.invoke('vm:snapshots:restore', vmId, snapshotId),
+  createSnapshot: (vmId, name, note, thumbnailDataUrl, forceLive = false) =>
+    ipcRenderer.invoke('vm:snapshots:create', vmId, name, note, thumbnailDataUrl, Boolean(forceLive)),
+  restoreSnapshot: (vmId, snapshotId, forceLive = false) =>
+    ipcRenderer.invoke('vm:snapshots:restore', vmId, snapshotId, Boolean(forceLive)),
   deleteSnapshot: (vmId, snapshotId) =>
     ipcRenderer.invoke('vm:snapshots:delete', vmId, snapshotId),
 
@@ -75,6 +85,7 @@ const apiObject = {
 
   // Live VNC Framebuffer & Input
   vncSendPointer: (vmId, x, y, mask) => ipcRenderer.invoke('vnc:pointer', vmId, x, y, mask),
+  vncSendRelativePointer: (vmId, dx, dy) => ipcRenderer.invoke('vnc:relativePointer', vmId, dx, dy),
   vncSendKey: (vmId, keysym, down) => ipcRenderer.invoke('vnc:key', vmId, keysym, down),
   vncSendWheel: (vmId, x, y, deltaY) => ipcRenderer.invoke('vnc:wheel', vmId, x, y, deltaY),
   vncRequestRefresh: (vmId) => ipcRenderer.invoke('vnc:refresh', vmId),
@@ -97,8 +108,12 @@ const apiObject = {
   onCoherenceFrame: (cb) => subscribe('event:coherence-frame', cb),
   onDownloadProgress: (cb) => subscribe('event:download-progress', cb),
   onDepsInstallLog: (cb) => subscribe('deps:install-log', cb),
+  onDepsLockNotice: (cb) => subscribe('deps:lock-notice', cb),
   onNavigate: (cb) => subscribe('event:navigate', cb),
-  onUpdateAvailable: (cb) => subscribe('event:update-available', cb)
+  onUpdateAvailable: (cb) => subscribe('event:update-available', cb),
+  onUpdateProgress: (cb) => subscribe('event:update-progress', cb),
+  onUpdateState: (cb) => subscribe('event:update-state', cb),
+  onThermalStateChanged: (cb) => subscribe('event:thermal-state', cb)
 };
 
 contextBridge.exposeInMainWorld('mudassirAPI', apiObject);
