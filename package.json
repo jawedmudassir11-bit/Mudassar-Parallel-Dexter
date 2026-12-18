@@ -15,7 +15,7 @@
     "start": "npm run build:ui && electron .",
     "start:dev": "ELECTRON_DEV=1 electron .",
     "build:dir": "npm run build:ui && npm run build:iso && electron-builder --mac dir",
-    "build:dmg": "npm run build:ui && npm run build:iso && electron-builder --mac dmg --x64 --arm64"
+    "build:dmg": "npm run build:ui && npm run build:iso && electron-builder --mac dmg --x64 --publish never && electron-builder --mac dmg --arm64 --publish never"
   },
   "dependencies": {
     "react": "^18.3.1",
@@ -31,6 +31,7 @@
     "appId": "dev.is-a.hyperdesk.app",
     "productName": "HyperDesk",
     "copyright": "Copyright © 2026 HyperDesk. Free Forever & Open Source.",
+    "compression": "normal",
     "afterSign": "scripts/after-sign.js",
     "directories": {
       "output": "dist",
@@ -45,14 +46,18 @@
       "assets/trayTemplate@2x.png",
       "THIRD_PARTY_LICENSES.txt",
       "INSTALL_README.md",
-      "package.json"
+      "package.json",
+      "!tests/**/*",
+      "!guest-agent/**/*",
+      "!website/**/*",
+      "!scripts/**/*",
+      "!docs/**/*",
+      "!index.html",
+      "!install.sh",
+      "!**/*.go",
+      "!**/*.map"
     ],
     "extraResources": [
-      {
-        "from": "resources/drivers",
-        "to": "drivers",
-        "filter": ["**/*"]
-      },
       {
         "from": "resources/MudassirTools.iso",
         "to": "MudassirTools.iso"
@@ -102,8 +107,7 @@
           "type": "link",
           "path": "/Applications"
         }
-      ],
-      "format": "ULFO"
+      ]
     }
   }
 }

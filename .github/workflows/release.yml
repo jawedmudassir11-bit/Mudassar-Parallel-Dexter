@@ -31,6 +31,16 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
+      - name: Cache Electron & electron-builder caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+          key: ${{ runner.os }}-electron-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-electron-
+
       - name: Setup Go compiler
         uses: actions/setup-go@v5
         with:
@@ -46,12 +56,6 @@ jobs:
           brew install qemu swtpm
           brew cleanup --prune=all -s || true
           df -h .
-
-      - name: Download VirtIO Windows drivers ISO
-        run: |
-          mkdir -p resources/drivers
-          curl -fL "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso" \
-            -o resources/drivers/virtio-win.iso
 
       - name: Install dependencies (npm ci)
         run: npm ci
@@ -74,6 +78,7 @@ jobs:
           OPT_APPLE_ID: ${{ secrets.APPLE_ID }}
           OPT_APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           OPT_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ELECTRON_BUILDER_COMPRESSION_LEVEL: '6'
         run: |
           rm -rf dist
           unset CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
@@ -82,7 +87,8 @@ jobs:
           if [ -n "$OPT_APPLE_ID" ]; then export APPLE_ID="$OPT_APPLE_ID"; fi
           if [ -n "$OPT_APPLE_APP_SPECIFIC_PASSWORD" ]; then export APPLE_APP_SPECIFIC_PASSWORD="$OPT_APPLE_APP_SPECIFIC_PASSWORD"; fi
           if [ -n "$OPT_APPLE_TEAM_ID" ]; then export APPLE_TEAM_ID="$OPT_APPLE_TEAM_ID"; fi
-          npx electron-builder --mac dmg --x64 --arm64 --publish never
+          npx electron-builder --mac dmg --x64 --publish never
+          npx electron-builder --mac dmg --arm64 --publish never
 
       - name: Verify DMG checksums and code signatures
         run: |
